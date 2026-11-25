@@ -66,7 +66,7 @@ resource 'PiPL' (16000) {
 		},
 		/* [10] */
 		AE_Effect_Global_OutFlags {
-			33554432	/* 0x02000000 = PF_OutFlag_DEEP_COLOR_AWARE */
+			33554944	/* 0x02000200 = PF_OutFlag_DEEP_COLOR_AWARE | PF_OutFlag_I_EXPAND_BUFFER */
 		},
 		AE_Effect_Global_OutFlags_2 {
 			134217728	/* 0x08000000 = PF_OutFlag2_SUPPORTS_THREADED_RENDERING (no Smart Render) */

@@ -566,20 +566,29 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
             nxt = tmp;
         }
 
-        /* Copy the plane buffer out; the destination may be larger than the
-           buffer when AE asks for a rect bigger than the checked out layer. */
+        /* Copy the plane buffer out; pixels outside the source buffer belong to
+           the expanded margin and stay transparent. */
         for (int y = 0; y < outH; ++y)
         {
             PIX* row = reinterpret_cast<PIX*>(dstBase + static_cast<A_long>(y) * dstRow);
-            const int sy = (y < H) ? y : (H - 1);
-            const float* src = cur + static_cast<size_t>(sy) * W * 4;
+            const int ly = static_cast<int>(std::floor(y + dyOff));
+            const bool rowIn = (ly >= 0 && ly < H);
+            const float* src = cur + static_cast<size_t>(rowIn ? ly : 0) * W * 4;
             for (int x = 0; x < outW; ++x)
             {
-                const int sx2 = (x < W) ? x : (W - 1);
-                row[x].alpha = StoreChan<CH>(src[sx2 * 4 + 3] * sc);
-                row[x].red = StoreChan<CH>(src[sx2 * 4 + 0] * sc);
-                row[x].green = StoreChan<CH>(src[sx2 * 4 + 1] * sc);
-                row[x].blue = StoreChan<CH>(src[sx2 * 4 + 2] * sc);
+                const int lx = static_cast<int>(std::floor(x + dxOff));
+                if (!rowIn || lx < 0 || lx >= W)
+                {
+                    row[x].alpha = StoreChan<CH>(0.0);
+                    row[x].red = StoreChan<CH>(0.0);
+                    row[x].green = StoreChan<CH>(0.0);
+                    row[x].blue = StoreChan<CH>(0.0);
+                    continue;
+                }
+                row[x].alpha = StoreChan<CH>(src[lx * 4 + 3] * sc);
+                row[x].red = StoreChan<CH>(src[lx * 4 + 0] * sc);
+                row[x].green = StoreChan<CH>(src[lx * 4 + 1] * sc);
+                row[x].blue = StoreChan<CH>(src[lx * 4 + 2] * sc);
             }
         }
     }
@@ -588,15 +597,24 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
         for (int y = 0; y < outH; ++y)
         {
             PIX* row = reinterpret_cast<PIX*>(dstBase + static_cast<A_long>(y) * dstRow);
-            const int sy = (y < H) ? y : (H - 1);
-            const float* src = bufA.data() + static_cast<size_t>(sy) * W * 4;
+            const int ly = static_cast<int>(std::floor(y + dyOff));
+            const bool rowIn = (ly >= 0 && ly < H);
+            const float* src = bufA.data() + static_cast<size_t>(rowIn ? ly : 0) * W * 4;
             for (int x = 0; x < outW; ++x)
             {
-                const int sx2 = (x < W) ? x : (W - 1);
-                row[x].alpha = StoreChan<CH>(src[sx2 * 4 + 3] * sc);
-                row[x].red = StoreChan<CH>(src[sx2 * 4 + 0] * sc);
-                row[x].green = StoreChan<CH>(src[sx2 * 4 + 1] * sc);
-                row[x].blue = StoreChan<CH>(src[sx2 * 4 + 2] * sc);
+                const int lx = static_cast<int>(std::floor(x + dxOff));
+                if (!rowIn || lx < 0 || lx >= W)
+                {
+                    row[x].alpha = StoreChan<CH>(0.0);
+                    row[x].red = StoreChan<CH>(0.0);
+                    row[x].green = StoreChan<CH>(0.0);
+                    row[x].blue = StoreChan<CH>(0.0);
+                    continue;
+                }
+                row[x].alpha = StoreChan<CH>(src[lx * 4 + 3] * sc);
+                row[x].red = StoreChan<CH>(src[lx * 4 + 0] * sc);
+                row[x].green = StoreChan<CH>(src[lx * 4 + 1] * sc);
+                row[x].blue = StoreChan<CH>(src[lx * 4 + 2] * sc);
             }
         }
     }

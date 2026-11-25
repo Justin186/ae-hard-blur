@@ -30,6 +30,13 @@ static inline double ClampD(double v, double lo, double hi)
     return v;
 }
 
+/* Label for the shared border-expand checkbox, per UI language. */
+static const char* ExpandLabel(PF_InData* in_data, PF_OutData* out_data)
+{
+    static const char* k[3] = {"Expand Border", "扩展边界", "境界拡張"};
+    return k[HrbGetUILang(in_data, out_data)];
+}
+
 /* ------------------------------------------------------------------ */
 /*  per effect: names, parameter list, value mapping                   */
 /* ------------------------------------------------------------------ */
@@ -69,7 +76,10 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_FLOAT_SLIDERX(n[P_SEED], 0, 1000, 0, 1000, 1, 0, 0, 1, D_SEED);
 
-    out_data->num_params = P_COUNT + 1;
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+
+    out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
 }
 
@@ -120,7 +130,10 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_FLOAT_SLIDERX(n[P_SEED], 0, 1000, 0, 1000, 1, 0, 0, 1, D_SEED);
 
-    out_data->num_params = P_COUNT + 1;
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+
+    out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
 }
 
@@ -171,7 +184,10 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_FLOAT_SLIDERX(n[P_SEED], 0, 1000, 0, 1000, 1, 0, 0, 1, D_SEED);
 
-    out_data->num_params = P_COUNT + 1;
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+
+    out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
 }
 
@@ -213,7 +229,10 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_POPUP(n[P_VARIATION], 2, 1, "0|1", D_VARIATION);
 
-    out_data->num_params = P_COUNT + 1;
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+
+    out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
 }
 
@@ -253,7 +272,10 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_FLOAT_SLIDERX(n[P_BASE], -100, 100, -100, 100, 0, 1, 0, 1, D_BASE);
 
-    out_data->num_params = P_COUNT + 1;
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+
+    out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
 }
 
@@ -293,7 +315,10 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_FLOAT_SLIDERX(n[P_BASE], -100, 100, -100, 100, 0, 1, 0, 1, D_BASE);
 
-    out_data->num_params = P_COUNT + 1;
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+
+    out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
 }
 
@@ -341,8 +366,65 @@ static PF_Err GlobalSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
        Smart Render is off: this effect samples the whole frame anyway, so it
        buys no speed, and its pre-render caching mis-bound parameters on
        keyframed renders. 32 bit comps are therefore processed at 16 bpc. */
-    out_data->out_flags = PF_OutFlag_DEEP_COLOR_AWARE;
+    out_data->out_flags = PF_OutFlag_DEEP_COLOR_AWARE | PF_OutFlag_I_EXPAND_BUFFER;
     out_data->out_flags2 = PF_OutFlag2_SUPPORTS_THREADED_RENDERING;
+
+    return PF_Err_NONE;
+}
+
+/* PF_Cmd_FRAME_SETUP: grow the output buffer so content pushed outside the layer
+   stays visible, like AviUtl's area expansion. The margin scales with the blur
+   amount, so a zero amount keeps the layer size. */
+static PF_Err FrameSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
+{
+    out_data->width = in_data->width;
+    out_data->height = in_data->height;
+    out_data->origin.x = 0;
+    out_data->origin.y = 0;
+
+    /* Shared "Expand Border" checkbox, appended after each effect's own params. */
+    PF_ParamDef expand;
+    AEFX_CLR_STRUCT(expand);
+    if (PF_CHECKOUT_PARAM(in_data, P_COUNT + 1, in_data->current_time, in_data->time_step, in_data->time_scale,
+                          &expand) != PF_Err_NONE)
+        return PF_Err_NONE;
+    if (!expand.u.bd.value) /* unchecked: keep the layer size */
+        return PF_Err_NONE;
+
+    PF_ParamDef amt;
+    AEFX_CLR_STRUCT(amt);
+    if (PF_CHECKOUT_PARAM(in_data, P_AMOUNT + 1, in_data->current_time, in_data->time_step, in_data->time_scale,
+                          &amt) != PF_Err_NONE)
+        return PF_Err_NONE;
+
+    const double v = static_cast<double>(amt.u.fs_d.value);
+    const double halfDiag = 0.5 * std::sqrt(static_cast<double>(in_data->width) * in_data->width +
+                                           static_cast<double>(in_data->height) * in_data->height);
+
+    int e = 0;
+
+#if HRB_EFFECT == HRB_E_ROT_HARD || HRB_EFFECT == HRB_E_ROT_SMOOTH
+    e = static_cast<int>(std::ceil(halfDiag * std::fabs(v * kPi / 180.0) * 0.5));
+#elif HRB_EFFECT == HRB_E_RAD_HARD
+    e = static_cast<int>(std::ceil(halfDiag * std::fabs(v) * 0.01 * 0.5));
+#elif HRB_EFFECT == HRB_E_RAD_SMOOTH
+    e = static_cast<int>(std::ceil(halfDiag * std::fabs(v) / 100.0 * 0.5));
+#elif HRB_EFFECT == HRB_E_DIR_HARD
+    e = static_cast<int>(std::ceil(std::fabs(v) * 0.5));
+#else
+    /* whirlpool: the outer ring can rotate up to a full turn, cap the margin */
+    e = static_cast<int>(std::ceil(halfDiag * 0.5));
+#endif
+
+    if (e < 1)
+        e = 1;
+    if (e > 2048)
+        e = 2048;
+
+    out_data->width = in_data->width + 2 * e;
+    out_data->height = in_data->height + 2 * e;
+    out_data->origin.x = e;
+    out_data->origin.y = e;
 
     return PF_Err_NONE;
 }
@@ -355,6 +437,11 @@ static PF_Err Render(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* para
     /* params[0] is the input layer, the effect parameters follow in order. */
     FillFromParams(in_data, params + 1, &info);
     ResolvePattern(&info, in_data);
+
+    /* The output buffer is grown by FrameSetup; map output pixels back to layer
+       coordinates. */
+    info.dstOffX = -static_cast<int>(in_data->output_origin_x);
+    info.dstOffY = -static_cast<int>(in_data->output_origin_y);
 
     return HrbRenderWorld(in_data, out_data, &params[0]->u.ld, reinterpret_cast<PF_EffectWorld*>(output), &info);
 }
@@ -517,6 +604,9 @@ extern "C" DllExport PF_Err EffectMain(PF_Cmd cmd, PF_InData* in_data, PF_OutDat
             break;
         case PF_Cmd_GLOBAL_SETUP:
             err = GlobalSetup(in_data, out_data, params, output);
+            break;
+        case PF_Cmd_FRAME_SETUP:
+            err = FrameSetup(in_data, out_data, params, output);
             break;
         case PF_Cmd_PARAMS_SETUP:
             err = ParamsSetup(in_data, out_data, params, output);

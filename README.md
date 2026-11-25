@@ -1,0 +1,74 @@
+# AE Hard Blur
+
+六个 After Effects 位移模糊效果，从 AviUtl 的 **T_RotBlur_Module**（作者：ティム / Tim）移植。
+
+每个效果都是独立的 `.aex`，在效果菜单的 **Hard Blur** 分类下。
+
+---
+
+## 效果一览
+
+| 效果 | 说明 | 参数 |
+|---|---|---|
+| **Rotate Hard Blur** | 旋转硬模糊：以中心为轴，按随机台阶分档旋转 | 中心、模糊量(度)、凹凸量、随机宽度、圆度、基准、模式 |
+| **Radial Hard Blur** | 放射硬模糊：按方位角分档的阶梯式推拉 | 中心、模糊量、凸数、随机宽度、圆度、基准、模式 |
+| **Directional Hard Blur** | 方向硬模糊：沿指定方向分档位移 | 模糊量、凹凸大小、角度、随机宽度、圆度、基准、模式 |
+| **Whirlpool Blur** | 漩涡：按半径平方分布的旋转 | 中心、漩涡量(度)、变化 |
+| **Rotate Blur** | 旋转模糊（平滑）：沿圆弧多趟累积 | 中心、模糊量(度)、基准位置 |
+| **Radial Blur** | 放射模糊（平滑）：沿半径多趟累积 | 中心、模糊量、基准位置 |
+
+### 参数含义
+
+- **中心**：图层像素坐标，默认 50,50（AE 会换算成图层中心）。切预览分辨率时不会漂移。
+- **凹凸量 / 凸数 / 凹凸大小**：分档密度。数值越大台阶越细。
+- **随机宽度**：台阶高度的随机幅度，100% 时完全随机。
+- **圆度**：台阶之间的插值曲线，0 为纯硬阶梯。
+- **基准 / 基准位置**：整体偏移，把模糊区间推向一侧。
+- **模式**：随机种子。同一个值结果可复现；填 0 表示逐帧变化。
+- **变化**（仅漩涡）：0 = 角度按 (r/R)²，1 = 按 r/R（中心附近扭得更紧）。
+- **扩展边界**（勾选框，默认关闭）：勾选后按模糊量扩大输出画布，让转到/推到图层外的内容仍然可见。
+
+## 行为说明
+
+- **越界采样**：图层之外一律视为透明，颜色按 alpha 加权合并 —— 边缘是原色逐渐淡出，不会发黑，也不会把边缘像素拉成长条纹。
+- **扩展边界**：利用 `PF_OutFlag_I_EXPAND_BUFFER`，在 `PF_Cmd_FRAME_SETUP` 里按模糊量扩大输出缓冲。AE 无法改变图层尺寸，这是等效实现；关闭时保持素材原始尺寸。
+- **Smart Render 关闭**：本效果始终整帧采样，Smart Render 没有速度收益，且其预渲染缓存曾导致关键帧渲染参数错配。代价是 32bit 工程按 16bit 处理。
+- **性能**：旋转硬模糊与漩涡的角度只与半径有关，使用半径查表（0.25px 一档）避免逐像素三角函数。
+
+## 构建
+
+依赖：
+- Visual Studio 2022（MSVC x64）
+- After Effects SDK（本工程默认路径 `D:\AE2026\AE_SDK`，在其他机器上需要修改 `HardRadialBlur/Win/HardRadialBlur.vcxproj` 里的 `AdditionalIncludeDirectories` 与 PiPL 工具路径）
+
+```powershell
+# 一次编译 6 个 aex -> bin\
+.\HardRadialBlur\build.ps1
+
+# 复制到 AE 的插件目录（默认 D:\AE2026\...，按需修改）
+.\HardRadialBlur\deploy.ps1
+```
+
+`build.ps1` 会为每个效果分别调用 MSBuild（`/p:HrbEffectId=N /p:HrbName=xxx`），并用 `dumpbin` 校验 `EffectMain` 导出。
+
+## 目录结构
+
+```
+HardRadialBlur/
+├─ HrbCore.h / HrbCore.cpp    算法内核（六种效果、多趟平滑、半径查表）
+├─ HrbEffect.cpp              AE 回调、每个效果的参数与入口
+├─ HrbPiPL.r                  PiPL 资源（按 HRB_EFFECT 切换 6 个名字）
+├─ Win/HardRadialBlur.vcxproj 可复用的工程（一次编译一个效果）
+├─ build.ps1 / deploy.ps1
+└─ deploy_when_closed.ps1     AE 运行时等待其退出后再复制
+```
+
+## 已知限制
+
+- 平滑模糊的迭代趟数由「最外圈最小步长 ≤ 0.5px」推定，原版是一个未完全还原的 `pow` 公式，观感接近但不保证逐像素一致。
+- AE 无法改变图层尺寸，勾选「扩展边界」才会保留画到界外的内容。
+- 32bit 工程按 16bit 处理（见上）。
+
+## 致谢
+
+算法来自 ティム（Tim）的 AviUtl 脚本模块 **T_RotBlur_Module**；本仓库是其在 After Effects SDK 下的重实现。

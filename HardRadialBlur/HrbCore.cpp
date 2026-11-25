@@ -258,6 +258,44 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
     const double cosA = std::cos(info->angleRad);
     const double sinA = std::sin(info->angleRad);
 
+    /* Rotation angle depends only on the radius for these two modes, so build a
+       radius -> (cos, sin) table instead of calling Profile() + trig per pixel.
+       Nearest lookup with 0.25 px steps keeps the hard band edges intact. */
+    const double lutStep = 4.0;
+    std::vector<float> lutCos, lutSin;
+    if (info->mode == HRB_E_ROT_HARD || info->mode == HRB_E_WHIRL)
+    {
+        const double xl = -dxOff;
+        const double xr = static_cast<double>(outW) - dxOff;
+        const double yt = -dyOff;
+        const double yb = static_cast<double>(outH) - dyOff;
+        const double dxa = (std::fabs(xl - cx) > std::fabs(xr - cx)) ? std::fabs(xl - cx) : std::fabs(xr - cx);
+        const double dya = (std::fabs(yt - cy) > std::fabs(yb - cy)) ? std::fabs(yt - cy) : std::fabs(yb - cy);
+        const double maxR = std::sqrt(dxa * dxa + dya * dya);
+
+        const size_t n = static_cast<size_t>(maxR * lutStep) + 2;
+        lutCos.resize(n);
+        lutSin.resize(n);
+
+        for (size_t i = 0; i < n; ++i)
+        {
+            const double r = static_cast<double>(i) / lutStep;
+            double ang;
+            if (info->mode == HRB_E_ROT_HARD)
+            {
+                ang = info->amountRad * Profile(r * invR * info->bump, info->amp, info->eg, info->base,
+                                               info->pattern);
+            }
+            else
+            {
+                const double t = (halfDiag > 0.0) ? (r / halfDiag) : 0.0;
+                ang = info->amountRad * (info->variation ? t : t * t);
+            }
+            lutCos[i] = static_cast<float>(std::cos(ang));
+            lutSin[i] = static_cast<float>(std::sin(ang));
+        }
+    }
+
     for (int y = 0; y < outH; ++y)
     {
         PIX* dRow = reinterpret_cast<PIX*>(dstBase + static_cast<A_long>(y) * dstRow);
@@ -276,12 +314,11 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                 const double dy = py - cy;
                 const double r = std::sqrt(dx * dx + dy * dy);
 
-                const double prof = Profile(r * invR * info->bump, info->amp, info->eg, info->base,
-                                            info->pattern);
-                const double ang = info->amountRad * prof;
-
-                const double ca = std::cos(ang);
-                const double sa = std::sin(ang);
+                size_t li = static_cast<size_t>(r * lutStep);
+                if (li >= lutCos.size())
+                    li = lutCos.size() - 1;
+                const double ca = lutCos[li];
+                const double sa = lutSin[li];
 
                 /* Layer space -> input world space. Outside the frame counts as
                    transparent, exactly like the original module (it writes 0). */
@@ -321,11 +358,12 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                 const double u = px - cx;
                 const double v = py - cy;
                 const double r = std::sqrt(u * u + v * v);
-                const double t = (halfDiag > 0.0) ? (r / halfDiag) : 0.0;
 
-                const double ang = info->amountRad * (info->variation ? t : t * t);
-                const double ca = std::cos(ang);
-                const double sa = std::sin(ang);
+                size_t li = static_cast<size_t>(r * lutStep);
+                if (li >= lutCos.size())
+                    li = lutCos.size() - 1;
+                const double ca = lutCos[li];
+                const double sa = lutSin[li];
 
                 BilinearAcc<PIX>(srcBase, srcRow, W, H, cx + u * ca + v * sa - srcOffX,
                                  cy - u * sa + v * ca - srcOffY, acc, true);

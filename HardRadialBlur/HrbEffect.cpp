@@ -77,7 +77,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_FLOAT_SLIDERX(n[P_SEED], 0, 1000, 0, 1000, 1, 0, 0, 1, D_SEED);
 
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
 
     out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
@@ -131,7 +131,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_FLOAT_SLIDERX(n[P_SEED], 0, 1000, 0, 1000, 1, 0, 0, 1, D_SEED);
 
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
 
     out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
@@ -185,7 +185,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_FLOAT_SLIDERX(n[P_SEED], 0, 1000, 0, 1000, 1, 0, 0, 1, D_SEED);
 
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
 
     out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
@@ -230,7 +230,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_POPUP(n[P_VARIATION], 2, 1, "0|1", D_VARIATION);
 
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
 
     out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
@@ -273,7 +273,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_FLOAT_SLIDERX(n[P_BASE], -100, 100, -100, 100, 0, 1, 0, 1, D_BASE);
 
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
 
     out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
@@ -316,7 +316,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_FLOAT_SLIDERX(n[P_BASE], -100, 100, -100, 100, 0, 1, 0, 1, D_BASE);
 
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
 
     out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
@@ -412,8 +412,12 @@ static PF_Err FrameSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* 
 #elif HRB_EFFECT == HRB_E_DIR_HARD
     e = static_cast<int>(std::ceil(std::fabs(v) * 0.5));
 #else
-    /* whirlpool: the outer ring can rotate up to a full turn, cap the margin */
-    e = static_cast<int>(std::ceil(halfDiag * 0.5));
+    /* whirlpool: the outer ring can travel up to ~the diagonal, scale with the
+       swirl amount instead of always using the worst case. */
+    double t = std::fabs(v * kPi / 180.0) / 1.5707963267948966;
+    if (t > 1.0)
+        t = 1.0;
+    e = static_cast<int>(std::ceil(halfDiag * t));
 #endif
 
     if (e < 1)

@@ -1,74 +1,80 @@
 # AE Hard Blur
 
-六个 After Effects 位移模糊效果，从 AviUtl 的 **T_RotBlur_Module**（作者：ティム / Tim）移植。
+**English** | [中文](README.zh-CN.md) | [日本語](README.ja.md)
 
-每个效果都是独立的 `.aex`，在效果菜单的 **Hard Blur** 分类下。
+Six displacement blur effects for Adobe After Effects, ported from the AviUtl script module
+**T_RotBlur_Module** by ティム (Tim).
+
+Each effect ships as its own `.aex` and appears under the **Hard Blur** category.
 
 ---
 
-## 效果一览
+## Effects
 
-| 效果 | 说明 | 参数 |
+| Effect | What it does | Parameters |
 |---|---|---|
-| **Rotate Hard Blur** | 旋转硬模糊：以中心为轴，按随机台阶分档旋转 | 中心、模糊量(度)、凹凸量、随机宽度、圆度、基准、模式 |
-| **Radial Hard Blur** | 放射硬模糊：按方位角分档的阶梯式推拉 | 中心、模糊量、凸数、随机宽度、圆度、基准、模式 |
-| **Directional Hard Blur** | 方向硬模糊：沿指定方向分档位移 | 模糊量、凹凸大小、角度、随机宽度、圆度、基准、模式 |
-| **Whirlpool Blur** | 漩涡：按半径平方分布的旋转 | 中心、漩涡量(度)、变化 |
-| **Rotate Blur** | 旋转模糊（平滑）：沿圆弧多趟累积 | 中心、模糊量(度)、基准位置 |
-| **Radial Blur** | 放射模糊（平滑）：沿半径多趟累积 | 中心、模糊量、基准位置 |
+| **Rotate Hard Blur** | Stepped rotation around a center, driven by a pseudo random staircase | Center, Blur Amount (deg), Bump, Random Width, Roundness, Base, Pattern |
+| **Radial Hard Blur** | Stepped push/pull, banded by polar angle | Center, Blur Amount, Bump, Random Width, Roundness, Base, Pattern |
+| **Directional Hard Blur** | Stepped displacement along a direction | Blur Amount, Bump Size, Angle, Random Width, Roundness, Base, Pattern |
+| **Whirlpool Blur** | Swirl whose strength follows the radius | Center, Swirl Amount (deg), Variation |
+| **Rotate Blur** | Smooth rotation blur (multi pass accumulation) | Center, Blur Amount (deg), Base Position |
+| **Radial Blur** | Smooth zoom blur (multi pass accumulation) | Center, Blur Amount, Base Position |
 
-### 参数含义
+### Parameters
 
-- **中心**：图层像素坐标，默认 50,50（AE 会换算成图层中心）。切预览分辨率时不会漂移。
-- **凹凸量 / 凸数 / 凹凸大小**：分档密度。数值越大台阶越细。
-- **随机宽度**：台阶高度的随机幅度，100% 时完全随机。
-- **圆度**：台阶之间的插值曲线，0 为纯硬阶梯。
-- **基准 / 基准位置**：整体偏移，把模糊区间推向一侧。
-- **模式**：随机种子。同一个值结果可复现；填 0 表示逐帧变化。
-- **变化**（仅漩涡）：0 = 角度按 (r/R)²，1 = 按 r/R（中心附近扭得更紧）。
-- **扩展边界**（勾选框，默认关闭）：勾选后按模糊量扩大输出画布，让转到/推到图层外的内容仍然可见。
+- **Center** – layer pixel coordinates; the AE default 50,50 maps to the layer center. Stable across preview resolutions.
+- **Bump / Bump Size** – number of staircase steps from the center to the corner. Higher = finer bands.
+- **Random Width** – random amplitude of the step heights; 100% = fully random.
+- **Roundness** – eases the transition between steps; 0 = pure hard steps.
+- **Base / Base Position** – shifts the whole blur range to one side.
+- **Pattern** – random seed. Same value = reproducible; 0 = one seed per frame.
+- **Variation** (whirlpool only) – 0 = angle ∝ (r/R)², 1 = angle ∝ r/R.
+- **Expand Border** (checkbox, off by default) – grows the output canvas by the blur amount so content pushed outside the layer stays visible.
 
-## 行为说明
+## Behaviour
 
-- **越界采样**：图层之外一律视为透明，颜色按 alpha 加权合并 —— 边缘是原色逐渐淡出，不会发黑，也不会把边缘像素拉成长条纹。
-- **扩展边界**：利用 `PF_OutFlag_I_EXPAND_BUFFER`，在 `PF_Cmd_FRAME_SETUP` 里按模糊量扩大输出缓冲。AE 无法改变图层尺寸，这是等效实现；关闭时保持素材原始尺寸。
-- **Smart Render 关闭**：本效果始终整帧采样，Smart Render 没有速度收益，且其预渲染缓存曾导致关键帧渲染参数错配。代价是 32bit 工程按 16bit 处理。
-- **性能**：旋转硬模糊与漩涡的角度只与半径有关，使用半径查表（0.25px 一档）避免逐像素三角函数。
+- **Out-of-frame sampling** is transparent, and colours are blended weighted by alpha: edges fade out in their original colour, with no dark fringe and no edge streaks.
+- **Expand Border** uses `PF_OutFlag_I_EXPAND_BUFFER` and grows the output buffer in `PF_Cmd_FRAME_SETUP`. After Effects cannot resize a layer, so this is the equivalent mechanism; when unchecked the layer keeps its original size.
+- **Smart Render is off**: the effect always samples the whole frame, so Smart Render brings no speed benefit and its pre-render cache once mis-bound parameters on keyframed renders. 32-bit projects are processed at 16 bpc.
+- **Speed**: rotate-hard and whirlpool only need a radius-dependent angle, so they use a radius lookup table (0.25 px steps) instead of per-pixel trigonometry.
 
-## 构建
+## Build
 
-依赖：
-- Visual Studio 2022（MSVC x64）
-- After Effects SDK（本工程默认路径 `D:\AE2026\AE_SDK`，在其他机器上需要修改 `HardRadialBlur/Win/HardRadialBlur.vcxproj` 里的 `AdditionalIncludeDirectories` 与 PiPL 工具路径）
+Requirements: Visual Studio 2022 (MSVC x64) and the After Effects SDK.
+The project defaults to `D:\AE2026\AE_SDK`; adjust `AdditionalIncludeDirectories` and the PiPL tool path in
+`HardRadialBlur/Win/HardRadialBlur.vcxproj` for your machine.
 
 ```powershell
-# 一次编译 6 个 aex -> bin\
+# build all six .aex into bin\
 .\HardRadialBlur\build.ps1
 
-# 复制到 AE 的插件目录（默认 D:\AE2026\...，按需修改）
+# copy them into the AE plug-ins folder (edit the path inside the script if needed)
 .\HardRadialBlur\deploy.ps1
 ```
 
-`build.ps1` 会为每个效果分别调用 MSBuild（`/p:HrbEffectId=N /p:HrbName=xxx`），并用 `dumpbin` 校验 `EffectMain` 导出。
+`build.ps1` invokes MSBuild once per effect (`/p:HrbEffectId=N /p:HrbName=xxx`) and verifies the
+`EffectMain` export with `dumpbin`.
 
-## 目录结构
+## Layout
 
 ```
 HardRadialBlur/
-├─ HrbCore.h / HrbCore.cpp    算法内核（六种效果、多趟平滑、半径查表）
-├─ HrbEffect.cpp              AE 回调、每个效果的参数与入口
-├─ HrbPiPL.r                  PiPL 资源（按 HRB_EFFECT 切换 6 个名字）
-├─ Win/HardRadialBlur.vcxproj 可复用的工程（一次编译一个效果）
+├─ HrbCore.h / HrbCore.cpp     kernels (six effects, multi pass smooth blurs, radius LUT)
+├─ HrbEffect.cpp              AE callbacks, per-effect parameters and entry point
+├─ HrbPiPL.r                  PiPL resource (six names selected by HRB_EFFECT)
+├─ Win/HardRadialBlur.vcxproj   reusable project, one effect per build
 ├─ build.ps1 / deploy.ps1
-└─ deploy_when_closed.ps1     AE 运行时等待其退出后再复制
+└─ deploy_when_closed.ps1     waits for AE to exit before copying
 ```
 
-## 已知限制
+## Known limitations
 
-- 平滑模糊的迭代趟数由「最外圈最小步长 ≤ 0.5px」推定，原版是一个未完全还原的 `pow` 公式，观感接近但不保证逐像素一致。
-- AE 无法改变图层尺寸，勾选「扩展边界」才会保留画到界外的内容。
-- 32bit 工程按 16bit 处理（见上）。
+- The smooth blurs use a pass count derived from "smallest outer step ≤ 0.5 px"; the original uses a `pow`
+  formula that was not fully recovered, so the look is close but not guaranteed pixel-identical.
+- After Effects cannot resize a layer; only **Expand Border** keeps content that moves outside it.
+- 32-bit projects are processed at 16 bpc (see above).
 
-## 致谢
+## Credits
 
-算法来自 ティム（Tim）的 AviUtl 脚本模块 **T_RotBlur_Module**；本仓库是其在 After Effects SDK 下的重实现。
+Algorithm by ティム (Tim), originally published as the AviUtl module **T_RotBlur_Module**.
+This repository is a re-implementation on the After Effects SDK.

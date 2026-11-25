@@ -1,0 +1,672 @@
+/*******************************************************************/
+/*  HrbCore.cpp                                                    */
+/*                                                                 */
+/*  Shared engine for the T_RotBlur_Module ports (Tim's AviUtl      */
+/*  scripts). Every worker displaces each source pixel through a    */
+/*  pseudo random staircase profile, so the result keeps razor      */
+/*  sharp stepped edges instead of fading.                          */
+/*******************************************************************/
+
+#include "HrbCore.h"
+
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+static const double kPi = 3.14159265358979323846;
+
+/* ------------------------------------------------------------------ */
+/*  helpers                                                            */
+/* ------------------------------------------------------------------ */
+
+static inline double ClampD(double v, double lo, double hi)
+{
+    if (v < lo)
+        return lo;
+    if (v > hi)
+        return hi;
+    return v;
+}
+
+static inline int ClampI(int v, int lo, int hi)
+{
+    if (v < lo)
+        return lo;
+    if (v > hi)
+        return hi;
+    return v;
+}
+
+template <typename T> struct ChanOf;
+template <> struct ChanOf<PF_Pixel> { typedef A_u_char type; };
+template <> struct ChanOf<PF_Pixel16> { typedef A_u_short type; };
+template <> struct ChanOf<PF_PixelFloat> { typedef PF_FpShort type; };
+
+template <typename T> static inline T StoreChan(double v);
+
+template <> inline A_u_char StoreChan<A_u_char>(double v)
+{
+    if (v <= 0.0)
+        return 0;
+    if (v >= 255.0)
+        return 255;
+    return static_cast<A_u_char>(v + 0.5);
+}
+
+template <> inline A_u_short StoreChan<A_u_short>(double v)
+{
+    if (v <= 0.0)
+        return 0;
+    if (v >= 32768.0)
+        return 32768;
+    return static_cast<A_u_short>(v + 0.5);
+}
+
+template <> inline PF_FpShort StoreChan<PF_FpShort>(double v)
+{
+    return static_cast<PF_FpShort>(v);
+}
+
+/* MSVC rand(): state = state * 0x343FD + 0x269EC3, result = (state >> 16) & 0x7FFF */
+static inline unsigned int RandNext(unsigned int& state)
+{
+    state = state * 0x343FDu + 0x269EC3u;
+    return (state >> 16) & 0x7FFFu;
+}
+
+/* Height of step `i`, exactly as the original seeds srand() */
+static double StepValue(int i, int pattern)
+{
+    const int mult = (i < 1) ? -1135 : 32541;
+    const int cube = i * i * i;
+    const int seedv = pattern * pattern * 12 + cube * mult;
+    unsigned int state = static_cast<unsigned int>(seedv);
+    const unsigned int r = RandNext(state);
+    return static_cast<double>(r % 1000u) * 0.001;
+}
+
+/* Pseudo random staircase profile, range roughly [-0.5, 0.5] */
+static double Profile(double x, double amp, double eg, double base, int pattern)
+{
+    const double fn = std::floor(x);
+    const double frac = x - fn;
+    const int i0 = static_cast<int>(fn);
+    const int i1 = i0 + 1;
+
+    const double a = StepValue(i0, pattern);
+    const double b = StepValue(i1, pattern);
+
+    double c = frac;
+    if (eg != 0.0)
+    {
+        const double t = frac * 2.0 - 1.0;
+        const double sgn = (frac <= 0.5) ? -1.0 : 1.0;
+        const double at = std::fabs(t);
+        const double g = 1.0 - std::fabs(eg);
+        double e;
+        if (g <= at)
+            e = 1.0 - ((at - 1.0) * (at - 1.0)) / (1.0 - g * g);
+        else
+            e = (at * 2.0) / (g + 1.0);
+
+        /* The sign of the roundness picks which easing curve is used. */
+        const double s = (eg <= 0.0) ? (at * 2.0 - e) : e;
+        c = (sgn * s + 1.0) * 0.5;
+    }
+
+    const double w2 = 1.0 - amp;
+    double v1, v2, v3;
+
+    if ((i0 & 1) == 0)
+    {
+        v1 = (-((1.0 - a) * w2) - amp) * (1.0 - base);
+        v2 = w2 * b + amp;
+        v3 = base + 1.0;
+    }
+    else
+    {
+        v1 = (base + 1.0) * (w2 * a + amp);
+        v2 = -((1.0 - b) * w2) - amp;
+        v3 = 1.0 - base;
+    }
+
+    return ((1.0 - c) * v1 + c * v2 * v3) * 0.5;
+}
+
+/* ------------------------------------------------------------------ */
+/*  sampling                                                           */
+/* ------------------------------------------------------------------ */
+
+/* Bilinear tap at (sx, sy), accumulating into acc[0..3] = a, r, g, b.
+   zeroOutside: taps outside the frame contribute nothing (the original module
+   writes 0 there). Otherwise the coordinates are clamped to the edge. */
+template <typename PIX>
+static inline void BilinearAcc(const char* srcBase, A_long srcRow, int W, int H, double sx, double sy,
+                               double acc[4], bool zeroOutside)
+{
+    const double fx = sx - 0.5;
+    const double fy = sy - 0.5;
+
+    int x0 = static_cast<int>(std::floor(fx));
+    int y0 = static_cast<int>(std::floor(fy));
+    const double tx = fx - x0;
+    const double ty = fy - y0;
+
+    int x1 = x0 + 1;
+    int y1 = y0 + 1;
+
+    const bool in00 = (x0 >= 0 && x0 < W && y0 >= 0 && y0 < H);
+    const bool in10 = (x1 >= 0 && x1 < W && y0 >= 0 && y0 < H);
+    const bool in01 = (x0 >= 0 && x0 < W && y1 >= 0 && y1 < H);
+    const bool in11 = (x1 >= 0 && x1 < W && y1 >= 0 && y1 < H);
+
+    const int cx0 = ClampI(x0, 0, W - 1);
+    const int cx1 = ClampI(x1, 0, W - 1);
+    const int cy0 = ClampI(y0, 0, H - 1);
+    const int cy1 = ClampI(y1, 0, H - 1);
+
+    const PIX* row0 = reinterpret_cast<const PIX*>(srcBase + static_cast<A_long>(cy0) * srcRow);
+    const PIX* row1 = reinterpret_cast<const PIX*>(srcBase + static_cast<A_long>(cy1) * srcRow);
+
+    const PIX& p00 = row0[cx0];
+    const PIX& p10 = row0[cx1];
+    const PIX& p01 = row1[cx0];
+    const PIX& p11 = row1[cx1];
+
+    double w00 = (1.0 - tx) * (1.0 - ty);
+    double w10 = tx * (1.0 - ty);
+    double w01 = (1.0 - tx) * ty;
+    double w11 = tx * ty;
+
+    if (zeroOutside)
+    {
+        if (!in00)
+            w00 = 0.0;
+        if (!in10)
+            w10 = 0.0;
+        if (!in01)
+            w01 = 0.0;
+        if (!in11)
+            w11 = 0.0;
+    }
+
+    acc[0] += p00.alpha * w00 + p10.alpha * w10 + p01.alpha * w01 + p11.alpha * w11;
+    acc[1] += p00.red * w00 + p10.red * w10 + p01.red * w01 + p11.red * w11;
+    acc[2] += p00.green * w00 + p10.green * w10 + p01.green * w01 + p11.green * w11;
+    acc[3] += p00.blue * w00 + p10.blue * w10 + p01.blue * w01 + p11.blue * w11;
+}
+
+/* ------------------------------------------------------------------ */
+/*  render kernels                                                     */
+/* ------------------------------------------------------------------ */
+
+template <typename PIX>
+static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld* dstW, const HRBInfo* info)
+{
+    typedef typename ChanOf<PIX>::type CH;
+
+    const char* srcBase = reinterpret_cast<const char*>(srcW->data);
+    char* dstBase = reinterpret_cast<char*>(dstW->data);
+
+    const A_long srcRow = srcW->rowbytes;
+    const A_long dstRow = dstW->rowbytes;
+
+    const int W = static_cast<int>(srcW->width);
+    const int H = static_cast<int>(srcW->height);
+    if (W <= 0 || H <= 0)
+        return PF_Err_NONE;
+
+    const int outW = static_cast<int>(dstW->width);
+    const int outH = static_cast<int>(dstW->height);
+
+    /* Everything is normalized against the *actual* render resolution, so the
+       look does not change between Full / Half / Third quality previews. */
+    const double halfDiag = 0.5 * std::sqrt(static_cast<double>(W) * W + static_cast<double>(H) * H);
+    const double invR = (halfDiag > 0.0) ? (1.0 / halfDiag) : 0.0;
+    const double hw = W * 0.5;
+    const double hh = H * 0.5;
+
+    /* in_data->width/height are always the FULL resolution layer size, while the
+       world we get may be downsampled for previews. */
+    const double scaleX = (in_data->width > 0) ? (static_cast<double>(W) / in_data->width) : 1.0;
+    const double scaleY = (in_data->height > 0) ? (static_cast<double>(H) / in_data->height) : 1.0;
+    (void)scaleX;
+    (void)scaleY;
+
+    /* AE already reports the point parameter in *world* pixels (it downsamples
+       point parameters for reduced resolution previews), so it must not be
+       scaled again - doing that moved the center on every preview change. */
+    const double cx = info->cx;
+    const double cy = info->cy;
+
+    /* Sliders that mean "pixels" (direction blur amount) are NOT auto adjusted,
+       so they still need the world/full ratio. */
+    const double pxScale = (in_data->width > 0) ? (static_cast<double>(W) / in_data->width) : 1.0;
+
+    /* Rect coordinates and the world size may disagree by the preview downsample
+       factor; derive it so both spaces are handled with one formula. */
+    const double rectScale =
+        (info->srcRectW > 0) ? (static_cast<double>(W) / info->srcRectW)
+                             : ((in_data->width > 0) ? (static_cast<double>(W) / in_data->width) : 1.0);
+
+    /* Output world origin and input world origin, converted to world space. */
+    const double dxOff = static_cast<double>(info->dstOffX) * rectScale;
+    const double dyOff = static_cast<double>(info->dstOffY) * rectScale;
+    const double srcOffX = static_cast<double>(info->srcOffX) * rectScale;
+    const double srcOffY = static_cast<double>(info->srcOffY) * rectScale;
+
+    const double cosA = std::cos(info->angleRad);
+    const double sinA = std::sin(info->angleRad);
+
+    for (int y = 0; y < outH; ++y)
+    {
+        PIX* dRow = reinterpret_cast<PIX*>(dstBase + static_cast<A_long>(y) * dstRow);
+        const double py = static_cast<double>(y) + dyOff + 0.5;
+
+        for (int x = 0; x < outW; ++x)
+        {
+            const double px = static_cast<double>(x) + dxOff + 0.5;
+            double acc[4] = {0.0, 0.0, 0.0, 0.0};
+
+            switch (info->mode)
+            {
+            case HRB_E_ROT_HARD:
+            {
+                const double dx = px - cx;
+                const double dy = py - cy;
+                const double r = std::sqrt(dx * dx + dy * dy);
+
+                const double prof = Profile(r * invR * info->bump, info->amp, info->eg, info->base,
+                                            info->pattern);
+                const double ang = info->amountRad * prof;
+
+                const double ca = std::cos(ang);
+                const double sa = std::sin(ang);
+
+                /* Layer space -> input world space. Outside the frame counts as
+                   transparent, exactly like the original module (it writes 0). */
+                BilinearAcc<PIX>(srcBase, srcRow, W, H, ca * dx + sa * dy + cx - srcOffX,
+                                 -sa * dx + ca * dy + cy - srcOffY, acc, true);
+                break;
+            }
+            case HRB_E_RAD_HARD:
+            {
+                const double dx = px - cx;
+                const double dy = py - cy;
+                const double polar = std::atan2(dy, dx);
+
+                const double prof = Profile((polar / kPi + 1.0) * info->bump, info->amp, info->eg,
+                                            info->base, info->pattern);
+                const double s = 1.0 - prof * info->amount;
+
+                BilinearAcc<PIX>(srcBase, srcRow, W, H, cx + dx * s - srcOffX, cy + dy * s - srcOffY, acc,
+                                 true);
+                break;
+            }
+            case HRB_E_DIR_HARD:
+            {
+                const double dx = px - hw;
+                const double dy = py - hh;
+
+                const double prof = Profile((cosA * dx - sinA * dy) / info->bump, info->amp, info->eg,
+                                            info->base, info->pattern);
+                const double p = prof * info->amount * pxScale;
+
+                BilinearAcc<PIX>(srcBase, srcRow, W, H, px + sinA * p - srcOffX, py + cosA * p - srcOffY,
+                                 acc, true);
+                break;
+            }
+            case HRB_E_WHIRL:
+            {
+                const double u = px - cx;
+                const double v = py - cy;
+                const double r = std::sqrt(u * u + v * v);
+                const double t = (halfDiag > 0.0) ? (r / halfDiag) : 0.0;
+
+                const double ang = info->amountRad * (info->variation ? t : t * t);
+                const double ca = std::cos(ang);
+                const double sa = std::sin(ang);
+
+                BilinearAcc<PIX>(srcBase, srcRow, W, H, cx + u * ca + v * sa - srcOffX,
+                                 cy - u * sa + v * ca - srcOffY, acc, true);
+                break;
+            }
+            case HRB_E_ROT_SMOOTH:
+            case HRB_E_RAD_SMOOTH:
+                /* Handled by the multi pass cascade before this kernel runs. */
+                BilinearAcc<PIX>(srcBase, srcRow, W, H, px - srcOffX, py - srcOffY, acc, false);
+                break;
+            default:
+            {
+                BilinearAcc<PIX>(srcBase, srcRow, W, H, px - srcOffX, py - srcOffY, acc, false);
+                break;
+            }
+            }
+
+            PIX* d = &dRow[x];
+            d->alpha = StoreChan<CH>(acc[0]);
+            d->red = StoreChan<CH>(acc[1]);
+            d->green = StoreChan<CH>(acc[2]);
+            d->blue = StoreChan<CH>(acc[3]);
+        }
+    }
+
+    return PF_Err_NONE;
+}
+
+/* ------------------------------------------------------------------ */
+/*  multi pass cascade (smooth rotate / radial blur)                   */
+/*                                                                     */
+/*  Mirrors the original module: the frame is split into four planes,   */
+/*  every pass averages two samples placed at +/- half a step, the step */
+/*  grows by a factor of two each pass (the original walks it down),    */
+/*  and the passes ping pong between two buffers. Colours are blended   */
+/*  weighted by alpha, exactly like the original workers.               */
+/* ------------------------------------------------------------------ */
+
+template <typename CH> static inline double ChanScale();
+template <> inline double ChanScale<A_u_char>() { return 255.0; }
+template <> inline double ChanScale<A_u_short>() { return 32768.0; }
+template <> inline double ChanScale<PF_FpShort>() { return 1.0; }
+
+/* Bilinear tap into an interleaved r,g,b,a float plane buffer. Taps outside the
+   frame contribute nothing (transparent), matching the hard blurs and the net
+   result of AviUtl's area expansion. */
+static inline void SamplePlane(const float* buf, int W, int H, double sx, double sy, float out[4])
+{
+    const double fx = sx - 0.5;
+    const double fy = sy - 0.5;
+
+    int x0 = static_cast<int>(std::floor(fx));
+    int y0 = static_cast<int>(std::floor(fy));
+    const double tx = fx - x0;
+    const double ty = fy - y0;
+
+    int x1 = x0 + 1;
+    int y1 = y0 + 1;
+
+    const bool in00 = (x0 >= 0 && x0 < W && y0 >= 0 && y0 < H);
+    const bool in10 = (x1 >= 0 && x1 < W && y0 >= 0 && y0 < H);
+    const bool in01 = (x0 >= 0 && x0 < W && y1 >= 0 && y1 < H);
+    const bool in11 = (x1 >= 0 && x1 < W && y1 >= 0 && y1 < H);
+
+    const int cx0 = ClampI(x0, 0, W - 1);
+    const int cx1 = ClampI(x1, 0, W - 1);
+    const int cy0 = ClampI(y0, 0, H - 1);
+    const int cy1 = ClampI(y1, 0, H - 1);
+
+    const float* p00 = buf + (static_cast<size_t>(cy0) * W + cx0) * 4;
+    const float* p10 = buf + (static_cast<size_t>(cy0) * W + cx1) * 4;
+    const float* p01 = buf + (static_cast<size_t>(cy1) * W + cx0) * 4;
+    const float* p11 = buf + (static_cast<size_t>(cy1) * W + cx1) * 4;
+
+    double w00 = (1.0 - tx) * (1.0 - ty);
+    double w10 = tx * (1.0 - ty);
+    double w01 = (1.0 - tx) * ty;
+    double w11 = tx * ty;
+
+    if (!in00)
+        w00 = 0.0;
+    if (!in10)
+        w10 = 0.0;
+    if (!in01)
+        w01 = 0.0;
+    if (!in11)
+        w11 = 0.0;
+
+    for (int c = 0; c < 4; ++c)
+        out[c] = static_cast<float>(p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11);
+}
+
+template <typename PIX>
+static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld* dstW,
+                            const HRBInfo* info)
+{
+    typedef typename ChanOf<PIX>::type CH;
+
+    const double sc = ChanScale<CH>();
+
+    const int W = static_cast<int>(srcW->width);
+    const int H = static_cast<int>(srcW->height);
+    if (W <= 0 || H <= 0)
+        return PF_Err_NONE;
+
+    const int outW = static_cast<int>(dstW->width);
+    const int outH = static_cast<int>(dstW->height);
+
+    const char* srcBase = reinterpret_cast<const char*>(srcW->data);
+    char* dstBase = reinterpret_cast<char*>(dstW->data);
+    const A_long srcRow = srcW->rowbytes;
+    const A_long dstRow = dstW->rowbytes;
+
+    const double halfDiag = 0.5 * std::sqrt(static_cast<double>(W) * W + static_cast<double>(H) * H);
+    const double scaleX = (in_data->width > 0) ? (static_cast<double>(W) / in_data->width) : 1.0;
+    const double scaleY = (in_data->height > 0) ? (static_cast<double>(H) / in_data->height) : 1.0;
+    (void)scaleX;
+    (void)scaleY;
+    /* Point parameters arrive in world pixels already (see RenderPix). */
+    const double cx = info->cx;
+    const double cy = info->cy;
+
+    /* Same rect space handling as RenderPix. */
+    const double rectScale =
+        (info->srcRectW > 0) ? (static_cast<double>(W) / info->srcRectW)
+                             : ((in_data->width > 0) ? (static_cast<double>(W) / in_data->width) : 1.0);
+    const double dxOff = static_cast<double>(info->dstOffX) * rectScale;
+    const double dyOff = static_cast<double>(info->dstOffY) * rectScale;
+    const double srcOffX = static_cast<double>(info->srcOffX) * rectScale;
+    const double srcOffY = static_cast<double>(info->srcOffY) * rectScale;
+
+    const bool rotate = (info->mode == HRB_E_ROT_SMOOTH);
+
+    /* Total sweep, matching the Lua wrapper: rotate spans Br radians, radial
+       spans Br/100 in scale units, both shifted by the base position. */
+    const double span = rotate ? std::fabs(info->amountRad) : std::fabs(info->amount) / 100.0;
+    const double midFactor = rotate ? info->base : -info->base;
+
+    const size_t count = static_cast<size_t>(W) * static_cast<size_t>(H);
+
+    std::vector<float> bufA(count * 4), bufB(count * 4);
+
+    for (int y = 0; y < H; ++y)
+    {
+        const PIX* row = reinterpret_cast<const PIX*>(srcBase + static_cast<A_long>(y) * srcRow);
+        float* dst = bufA.data() + static_cast<size_t>(y) * W * 4;
+        for (int x = 0; x < W; ++x)
+        {
+            dst[x * 4 + 0] = static_cast<float>(row[x].red / sc);
+            dst[x * 4 + 1] = static_cast<float>(row[x].green / sc);
+            dst[x * 4 + 2] = static_cast<float>(row[x].blue / sc);
+            dst[x * 4 + 3] = static_cast<float>(row[x].alpha / sc);
+        }
+    }
+
+    if (span > 0.0)
+    {
+        /* Enough refinement so the smallest step stays below half a pixel at
+           the far corner - the original's "angle resolution" default. */
+        double steps = span * (halfDiag > 1.0 ? halfDiag : 1.0) / 0.5;
+        if (steps < 2.0)
+            steps = 2.0;
+        int passes = static_cast<int>(std::ceil(std::log(steps) / std::log(2.0))) - 1;
+        passes = ClampI(passes, 3, 12);
+
+        float* cur = bufA.data();
+        float* nxt = bufB.data();
+
+        for (int k = 0; k < passes; ++k)
+        {
+            const double h = span / std::pow(2.0, static_cast<double>(passes + 1 - k));
+            const double c = midFactor * h;
+            const double a1 = c + h;
+            const double a2 = c - h;
+
+            const double ca1 = std::cos(a1);
+            const double sa1 = std::sin(a1);
+            const double ca2 = std::cos(a2);
+            const double sa2 = std::sin(a2);
+
+            const double s1 = rotate ? 1.0 : (1.0 + a1);
+            const double s2 = rotate ? 1.0 : (1.0 + a2);
+
+            for (int y = 0; y < H; ++y)
+            {
+                const double py = static_cast<double>(y) + dyOff + 0.5;
+                float* orow = nxt + static_cast<size_t>(y) * W * 4;
+
+                for (int x = 0; x < W; ++x)
+                {
+                    const double px = static_cast<double>(x) + dxOff + 0.5;
+                    const double u = px - cx;
+                    const double v = py - cy;
+
+                    double x1, y1, x2, y2;
+                    if (rotate)
+                    {
+                        x1 = cx + ca1 * u + sa1 * v;
+                        y1 = cy - sa1 * u + ca1 * v;
+                        x2 = cx + ca2 * u + sa2 * v;
+                        y2 = cy - sa2 * u + ca2 * v;
+                    }
+                    else
+                    {
+                        x1 = cx + u * s1;
+                        y1 = cy + v * s1;
+                        x2 = cx + u * s2;
+                        y2 = cy + v * s2;
+                    }
+
+                    float p1[4], p2[4];
+                    SamplePlane(cur, W, H, x1 - srcOffX, y1 - srcOffY, p1);
+                    SamplePlane(cur, W, H, x2 - srcOffX, y2 - srcOffY, p2);
+
+                    /* Alpha weighted blend, same as the original workers. */
+                    const float asum = p1[3] + p2[3];
+                    float* o = orow + static_cast<size_t>(x) * 4;
+
+                    if (asum == 0.0f)
+                    {
+                        o[0] = (p1[0] + p2[0]) * 0.5f;
+                        o[1] = (p1[1] + p2[1]) * 0.5f;
+                        o[2] = (p1[2] + p2[2]) * 0.5f;
+                        o[3] = 0.0f;
+                    }
+                    else
+                    {
+                        o[0] = (p1[0] * p1[3] + p2[0] * p2[3]) / asum;
+                        o[1] = (p1[1] * p1[3] + p2[1] * p2[3]) / asum;
+                        o[2] = (p1[2] * p1[3] + p2[2] * p2[3]) / asum;
+                        o[3] = asum * 0.5f;
+                    }
+                }
+            }
+
+            float* tmp = cur;
+            cur = nxt;
+            nxt = tmp;
+        }
+
+        /* Copy the plane buffer out; the destination may be larger than the
+           buffer when AE asks for a rect bigger than the checked out layer. */
+        for (int y = 0; y < outH; ++y)
+        {
+            PIX* row = reinterpret_cast<PIX*>(dstBase + static_cast<A_long>(y) * dstRow);
+            const int sy = (y < H) ? y : (H - 1);
+            const float* src = cur + static_cast<size_t>(sy) * W * 4;
+            for (int x = 0; x < outW; ++x)
+            {
+                const int sx2 = (x < W) ? x : (W - 1);
+                row[x].alpha = StoreChan<CH>(src[sx2 * 4 + 3] * sc);
+                row[x].red = StoreChan<CH>(src[sx2 * 4 + 0] * sc);
+                row[x].green = StoreChan<CH>(src[sx2 * 4 + 1] * sc);
+                row[x].blue = StoreChan<CH>(src[sx2 * 4 + 2] * sc);
+            }
+        }
+    }
+    else
+    {
+        for (int y = 0; y < outH; ++y)
+        {
+            PIX* row = reinterpret_cast<PIX*>(dstBase + static_cast<A_long>(y) * dstRow);
+            const int sy = (y < H) ? y : (H - 1);
+            const float* src = bufA.data() + static_cast<size_t>(sy) * W * 4;
+            for (int x = 0; x < outW; ++x)
+            {
+                const int sx2 = (x < W) ? x : (W - 1);
+                row[x].alpha = StoreChan<CH>(src[sx2 * 4 + 3] * sc);
+                row[x].red = StoreChan<CH>(src[sx2 * 4 + 0] * sc);
+                row[x].green = StoreChan<CH>(src[sx2 * 4 + 1] * sc);
+                row[x].blue = StoreChan<CH>(src[sx2 * 4 + 2] * sc);
+            }
+        }
+    }
+
+    return PF_Err_NONE;
+}
+
+/* ------------------------------------------------------------------ */
+/*  public helpers                                                     */
+/* ------------------------------------------------------------------ */
+
+int HrbGetUILang(PF_InData* in_data, PF_OutData* out_data)
+{
+    A_char tag[PF_APP_LANG_TAG_SIZE];
+    std::memset(tag, 0, sizeof(tag));
+
+    try
+    {
+        AEFX_SuiteScoper<PFAppSuite6> appSuite =
+            AEFX_SuiteScoper<PFAppSuite6>(in_data, kPFAppSuite, kPFAppSuiteVersion6, out_data);
+
+        if (appSuite->PF_AppGetLanguage(tag) == PF_Err_NONE)
+        {
+            if (tag[0] == 'z' && tag[1] == 'h')
+                return 1;
+            if (tag[0] == 'j' && tag[1] == 'a')
+                return 2;
+        }
+    }
+    catch (PF_Err&)
+    {
+    }
+
+    return 0;
+}
+
+PF_Err HrbRenderWorld(PF_InData* in_data, PF_OutData* out_data, PF_EffectWorld* srcW, PF_EffectWorld* dstW,
+                      const HRBInfo* info)
+{
+    PF_Err err = PF_Err_NONE;
+
+    AEFX_SuiteScoper<PF_WorldSuite2> worldSuite =
+        AEFX_SuiteScoper<PF_WorldSuite2>(in_data, kPFWorldSuite, kPFWorldSuiteVersion2, out_data);
+
+    PF_PixelFormat format = PF_PixelFormat_INVALID;
+    ERR(worldSuite->PF_GetPixelFormat(srcW, &format));
+
+    if (!err)
+    {
+        const bool cascade = (info->mode == HRB_E_ROT_SMOOTH || info->mode == HRB_E_RAD_SMOOTH);
+
+        switch (format)
+        {
+        case PF_PixelFormat_ARGB32:
+            err = cascade ? RenderCascade<PF_Pixel>(in_data, srcW, dstW, info)
+                          : RenderPix<PF_Pixel>(in_data, srcW, dstW, info);
+            break;
+        case PF_PixelFormat_ARGB64:
+            err = cascade ? RenderCascade<PF_Pixel16>(in_data, srcW, dstW, info)
+                          : RenderPix<PF_Pixel16>(in_data, srcW, dstW, info);
+            break;
+        case PF_PixelFormat_ARGB128:
+            err = cascade ? RenderCascade<PF_PixelFloat>(in_data, srcW, dstW, info)
+                          : RenderPix<PF_PixelFloat>(in_data, srcW, dstW, info);
+            break;
+        default:
+            err = PF_Err_BAD_CALLBACK_PARAM;
+            break;
+        }
+    }
+
+    return err;
+}

@@ -1,0 +1,543 @@
+﻿/*******************************************************************/
+/*  HrbEffect.cpp                                                  */
+/*                                                                 */
+/*  One AE effect per compiled binary. HRB_EFFECT picks which of   */
+/*  the six AviUtl blur modules this build implements, so every     */
+/*  effect only carries the parameters it actually uses.            */
+/*******************************************************************/
+
+#include "HrbCore.h"
+
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+
+#define MAJOR_VERSION 1
+#define MINOR_VERSION 0
+#define BUG_VERSION 0
+#define STAGE_VERSION PF_Stage_DEVELOP
+#define BUILD_VERSION 1
+
+static const double kPi = 3.14159265358979323846;
+
+static inline double ClampD(double v, double lo, double hi)
+{
+    if (v < lo)
+        return lo;
+    if (v > hi)
+        return hi;
+    return v;
+}
+
+/* ------------------------------------------------------------------ */
+/*  per effect: names, parameter list, value mapping                   */
+/* ------------------------------------------------------------------ */
+
+#if HRB_EFFECT == HRB_E_ROT_HARD
+
+#define PLUGIN_NAME "Rotate Hard Blur"
+#define PLUGIN_MATCH "HRB RotateHard"
+#define PLUGIN_DESC "\nStepped rotation blur.\rPort of AviUtl RotHardBlur (T_RotBlur_Module)."
+
+enum { P_CENTER = 0, P_AMOUNT, P_BUMP, P_RANDW, P_ROUND, P_BASE, P_SEED, P_COUNT };
+enum { D_CENTER = 1, D_AMOUNT, D_BUMP, D_RANDW, D_ROUND, D_BASE, D_SEED };
+
+static const char* kNames[3][P_COUNT] = {
+    {"Center", "Blur Amount (deg)", "Bump", "Random Width", "Roundness", "Base", "Pattern"},
+    {"中心", "模糊量（度）", "凹凸量", "随机宽度", "圆度", "基准", "模式"},
+    {"中心", "ブラー量（度）", "凹凸量", "幅ランダム", "丸み", "基準", "パターン"},
+};
+
+static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
+{
+    PF_ParamDef def;
+    const char* const* n = kNames[HrbGetUILang(in_data, out_data)];
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POINT(n[P_CENTER], 50, 50, 0, D_CENTER);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_AMOUNT], 0, 500, 0, 500, 20, 1, 0, 1, D_AMOUNT);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_BUMP], 1, 1000, 1, 1000, 40, 0, 0, 1, D_BUMP);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_RANDW], 0, 100, 0, 100, 50, 0, 0, 1, D_RANDW);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_ROUND], -100, 100, -100, 100, 0, 0, 0, 1, D_ROUND);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_BASE], -100, 100, -100, 100, 0, 0, 0, 1, D_BASE);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_SEED], 0, 1000, 0, 1000, 1, 0, 0, 1, D_SEED);
+
+    out_data->num_params = P_COUNT + 1;
+    return PF_Err_NONE;
+}
+
+static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
+{
+    info->mode = HRB_E_ROT_HARD;
+    info->cx = static_cast<double>(v[P_CENTER]->u.td.x_value) / 65536.0;
+    info->cy = static_cast<double>(v[P_CENTER]->u.td.y_value) / 65536.0;
+    info->amountRad = static_cast<double>(v[P_AMOUNT]->u.fs_d.value) * kPi / 180.0;
+    info->bump = std::fmax(1.0, static_cast<double>(v[P_BUMP]->u.fs_d.value));
+    info->amp = 1.0 - ClampD(static_cast<double>(v[P_RANDW]->u.fs_d.value), 0.0, 100.0) / 100.0;
+    info->eg = ClampD(static_cast<double>(v[P_ROUND]->u.fs_d.value), -100.0, 100.0) / 100.0;
+    info->base = ClampD(static_cast<double>(v[P_BASE]->u.fs_d.value), -100.0, 100.0) / 100.0;
+}
+
+#elif HRB_EFFECT == HRB_E_RAD_HARD
+
+#define PLUGIN_NAME "Radial Hard Blur"
+#define PLUGIN_MATCH "HRB RadialHard"
+#define PLUGIN_DESC "\nStepped zoom blur.\rPort of AviUtl RadHardBlur (T_RotBlur_Module)."
+
+enum { P_CENTER = 0, P_AMOUNT, P_BUMP, P_RANDW, P_ROUND, P_BASE, P_SEED, P_COUNT };
+enum { D_CENTER = 1, D_AMOUNT, D_BUMP, D_RANDW, D_ROUND, D_BASE, D_SEED };
+
+static const char* kNames[3][P_COUNT] = {
+    {"Center", "Blur Amount", "Bump", "Random Width", "Roundness", "Base", "Pattern"},
+    {"中心", "模糊量", "凸数", "随机宽度", "圆度", "基准", "模式"},
+    {"中心", "ブラー量", "凸数", "幅ランダム", "丸み", "基準", "パターン"},
+};
+
+static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
+{
+    PF_ParamDef def;
+    const char* const* n = kNames[HrbGetUILang(in_data, out_data)];
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POINT(n[P_CENTER], 50, 50, 0, D_CENTER);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_AMOUNT], 0, 200, 0, 200, 20, 1, 0, 1, D_AMOUNT);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_BUMP], 3, 500, 3, 500, 20, 0, 0, 1, D_BUMP);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_RANDW], 0, 100, 0, 100, 50, 0, 0, 1, D_RANDW);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_ROUND], -100, 100, -100, 100, 0, 0, 0, 1, D_ROUND);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_BASE], -100, 100, -100, 100, 0, 0, 0, 1, D_BASE);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_SEED], 0, 1000, 0, 1000, 1, 0, 0, 1, D_SEED);
+
+    out_data->num_params = P_COUNT + 1;
+    return PF_Err_NONE;
+}
+
+static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
+{
+    info->mode = HRB_E_RAD_HARD;
+    info->cx = static_cast<double>(v[P_CENTER]->u.td.x_value) / 65536.0;
+    info->cy = static_cast<double>(v[P_CENTER]->u.td.y_value) / 65536.0;
+    info->amount = static_cast<double>(v[P_AMOUNT]->u.fs_d.value) * 0.01;
+    info->bump = std::fmax(1.0, static_cast<double>(v[P_BUMP]->u.fs_d.value));
+    info->amp = 1.0 - ClampD(static_cast<double>(v[P_RANDW]->u.fs_d.value), 0.0, 100.0) / 100.0;
+    info->eg = ClampD(static_cast<double>(v[P_ROUND]->u.fs_d.value), -100.0, 100.0) / 100.0;
+    info->base = ClampD(static_cast<double>(v[P_BASE]->u.fs_d.value), -100.0, 100.0) / 100.0;
+}
+
+#elif HRB_EFFECT == HRB_E_DIR_HARD
+
+#define PLUGIN_NAME "Directional Hard Blur"
+#define PLUGIN_MATCH "HRB DirectionalHard"
+#define PLUGIN_DESC "\nStepped directional blur.\rPort of AviUtl DirHardBlur (T_RotBlur_Module)."
+
+enum { P_AMOUNT = 0, P_BUMP, P_ANGLE, P_RANDW, P_ROUND, P_BASE, P_SEED, P_COUNT };
+enum { D_AMOUNT = 1, D_BUMP, D_ANGLE, D_RANDW, D_ROUND, D_BASE, D_SEED };
+
+static const char* kNames[3][P_COUNT] = {
+    {"Blur Amount", "Bump Size", "Angle", "Random Width", "Roundness", "Base", "Pattern"},
+    {"模糊量", "凹凸大小", "角度", "随机宽度", "圆度", "基准", "模式"},
+    {"ブラー量", "凹凸サイズ", "角度", "幅ランダム", "丸み", "基準", "パターン"},
+};
+
+static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
+{
+    PF_ParamDef def;
+    const char* const* n = kNames[HrbGetUILang(in_data, out_data)];
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_AMOUNT], 0, 2000, 0, 2000, 100, 1, 0, 1, D_AMOUNT);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_BUMP], 1, 1000, 1, 1000, 30, 0, 0, 1, D_BUMP);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_ANGLE], -3600, 3600, -3600, 3600, 0, 1, 0, 1, D_ANGLE);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_RANDW], 0, 100, 0, 100, 50, 0, 0, 1, D_RANDW);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_ROUND], -100, 100, -100, 100, 0, 0, 0, 1, D_ROUND);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_BASE], -100, 100, -100, 100, 0, 0, 0, 1, D_BASE);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_SEED], 0, 1000, 0, 1000, 1, 0, 0, 1, D_SEED);
+
+    out_data->num_params = P_COUNT + 1;
+    return PF_Err_NONE;
+}
+
+static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
+{
+    info->mode = HRB_E_DIR_HARD;
+    info->amount = static_cast<double>(v[P_AMOUNT]->u.fs_d.value);
+    info->bump = std::fmax(1.0, static_cast<double>(v[P_BUMP]->u.fs_d.value));
+    info->angleRad = static_cast<double>(v[P_ANGLE]->u.fs_d.value) * kPi / 180.0;
+    info->amp = 1.0 - ClampD(static_cast<double>(v[P_RANDW]->u.fs_d.value), 0.0, 100.0) / 100.0;
+    info->eg = ClampD(static_cast<double>(v[P_ROUND]->u.fs_d.value), -100.0, 100.0) / 100.0;
+    info->base = ClampD(static_cast<double>(v[P_BASE]->u.fs_d.value), -100.0, 100.0) / 100.0;
+}
+
+#elif HRB_EFFECT == HRB_E_WHIRL
+
+#define PLUGIN_NAME "Whirlpool Blur"
+#define PLUGIN_MATCH "HRB Whirlpool"
+#define PLUGIN_DESC "\nStepped swirl.\rPort of AviUtl Whirlpool (T_RotBlur_Module)."
+
+enum { P_CENTER = 0, P_AMOUNT, P_VARIATION, P_COUNT };
+enum { D_CENTER = 1, D_AMOUNT, D_VARIATION };
+
+static const char* kNames[3][P_COUNT] = {
+    {"Center", "Swirl Amount (deg)", "Variation"},
+    {"中心", "漩涡量（度）", "变化"},
+    {"中心", "渦量（度）", "変化"},
+};
+
+static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
+{
+    PF_ParamDef def;
+    const char* const* n = kNames[HrbGetUILang(in_data, out_data)];
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POINT(n[P_CENTER], 50, 50, 0, D_CENTER);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_AMOUNT], -3000, 3600, -3000, 3600, 100, 1, 0, 1, D_AMOUNT);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POPUP(n[P_VARIATION], 2, 1, "0|1", D_VARIATION);
+
+    out_data->num_params = P_COUNT + 1;
+    return PF_Err_NONE;
+}
+
+static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
+{
+    info->mode = HRB_E_WHIRL;
+    info->cx = static_cast<double>(v[P_CENTER]->u.td.x_value) / 65536.0;
+    info->cy = static_cast<double>(v[P_CENTER]->u.td.y_value) / 65536.0;
+    info->amountRad = static_cast<double>(v[P_AMOUNT]->u.fs_d.value) * kPi / 180.0;
+    info->variation = static_cast<int>(v[P_VARIATION]->u.pd.value) - 1;
+}
+
+#elif HRB_EFFECT == HRB_E_ROT_SMOOTH
+
+#define PLUGIN_NAME "Rotate Blur"
+#define PLUGIN_MATCH "HRB RotateBlur"
+#define PLUGIN_DESC "\nSmooth rotation blur.\rPort of AviUtl RotBlur (T_RotBlur_Module)."
+
+enum { P_CENTER = 0, P_AMOUNT, P_BASE, P_COUNT };
+enum { D_CENTER = 1, D_AMOUNT, D_BASE };
+
+static const char* kNames[3][P_COUNT] = {
+    {"Center", "Blur Amount (deg)", "Base Position"},
+    {"中心", "模糊量（度）", "基准位置"},
+    {"中心", "ブラー量（度）", "基準位置"},
+};
+
+static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
+{
+    PF_ParamDef def;
+    const char* const* n = kNames[HrbGetUILang(in_data, out_data)];
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POINT(n[P_CENTER], 50, 50, 0, D_CENTER);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_AMOUNT], 0, 1000, 0, 1000, 30, 1, 0, 1, D_AMOUNT);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_BASE], -100, 100, -100, 100, 0, 1, 0, 1, D_BASE);
+
+    out_data->num_params = P_COUNT + 1;
+    return PF_Err_NONE;
+}
+
+static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
+{
+    info->mode = HRB_E_ROT_SMOOTH;
+    info->cx = static_cast<double>(v[P_CENTER]->u.td.x_value) / 65536.0;
+    info->cy = static_cast<double>(v[P_CENTER]->u.td.y_value) / 65536.0;
+    info->amountRad = static_cast<double>(v[P_AMOUNT]->u.fs_d.value) * kPi / 180.0;
+    info->base = ClampD(static_cast<double>(v[P_BASE]->u.fs_d.value), -100.0, 100.0) / 100.0;
+}
+
+#elif HRB_EFFECT == HRB_E_RAD_SMOOTH
+
+#define PLUGIN_NAME "Radial Blur"
+#define PLUGIN_MATCH "HRB RadialBlur"
+#define PLUGIN_DESC "\nSmooth zoom blur.\rPort of AviUtl RadBlur (T_RotBlur_Module)."
+
+enum { P_CENTER = 0, P_AMOUNT, P_BASE, P_COUNT };
+enum { D_CENTER = 1, D_AMOUNT, D_BASE };
+
+static const char* kNames[3][P_COUNT] = {
+    {"Center", "Blur Amount", "Base Position"},
+    {"中心", "模糊量", "基准位置"},
+    {"中心", "ブラー量", "基準位置"},
+};
+
+static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
+{
+    PF_ParamDef def;
+    const char* const* n = kNames[HrbGetUILang(in_data, out_data)];
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POINT(n[P_CENTER], 50, 50, 0, D_CENTER);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_AMOUNT], 0, 1000, 0, 1000, 20, 1, 0, 1, D_AMOUNT);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_BASE], -100, 100, -100, 100, 0, 1, 0, 1, D_BASE);
+
+    out_data->num_params = P_COUNT + 1;
+    return PF_Err_NONE;
+}
+
+static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
+{
+    info->mode = HRB_E_RAD_SMOOTH;
+    info->cx = static_cast<double>(v[P_CENTER]->u.td.x_value) / 65536.0;
+    info->cy = static_cast<double>(v[P_CENTER]->u.td.y_value) / 65536.0;
+    info->amount = static_cast<double>(v[P_AMOUNT]->u.fs_d.value);
+    info->base = ClampD(static_cast<double>(v[P_BASE]->u.fs_d.value), -100.0, 100.0) / 100.0;
+}
+
+#else
+    #error Unsupported HRB_EFFECT
+#endif
+
+/* ------------------------------------------------------------------ */
+/*  shared callbacks                                                   */
+/* ------------------------------------------------------------------ */
+
+/* Seed 0 means "animate": one pattern per frame, like the Lua default. */
+static void ResolvePattern(HRBInfo* info, PF_InData* in_data)
+{
+    if (info->pattern == 0)
+    {
+        const A_long ts = in_data->time_scale ? in_data->time_scale : 1;
+        int p = static_cast<int>(in_data->current_time / ts);
+        if (p < 0)
+            p = -p;
+        info->pattern = p;
+    }
+}
+
+static PF_Err About(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
+{
+    PF_SPRINTF(out_data->return_msg, "%s, v%d.%d\r%s", PLUGIN_NAME, MAJOR_VERSION, MINOR_VERSION, PLUGIN_DESC);
+    return PF_Err_NONE;
+}
+
+static PF_Err GlobalSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
+{
+    out_data->my_version = PF_VERSION(MAJOR_VERSION, MINOR_VERSION, BUG_VERSION, STAGE_VERSION, BUILD_VERSION);
+
+    /* These flags MUST match AE_Effect_Global_OutFlags / _2 in the PiPL.
+       Smart Render is off: this effect samples the whole frame anyway, so it
+       buys no speed, and its pre-render caching mis-bound parameters on
+       keyframed renders. 32 bit comps are therefore processed at 16 bpc. */
+    out_data->out_flags = PF_OutFlag_DEEP_COLOR_AWARE;
+    out_data->out_flags2 = PF_OutFlag2_SUPPORTS_THREADED_RENDERING;
+
+    return PF_Err_NONE;
+}
+
+static PF_Err Render(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
+{
+    HRBInfo info;
+    std::memset(&info, 0, sizeof(info));
+
+    /* params[0] is the input layer, the effect parameters follow in order. */
+    FillFromParams(in_data, params + 1, &info);
+    ResolvePattern(&info, in_data);
+
+    return HrbRenderWorld(in_data, out_data, &params[0]->u.ld, reinterpret_cast<PF_EffectWorld*>(output), &info);
+}
+
+static PF_Err PreRender(PF_InData* in_data, PF_OutData* out_data, PF_PreRenderExtra* extraP)
+{
+    PF_Err err = PF_Err_NONE;
+    PF_Err err2 = PF_Err_NONE;
+
+    PF_RenderRequest req = extraP->input->output_request;
+    /* What AE wants from us; the output rect may not exceed this. */
+    const PF_LRect outRect = req.rect;
+    PF_CheckoutResult in_result;
+    AEFX_CLR_STRUCT(in_result);
+
+    AEFX_SuiteScoper<PF_HandleSuite1> handleSuite =
+        AEFX_SuiteScoper<PF_HandleSuite1>(in_data, kPFHandleSuite, kPFHandleSuiteVersion1, out_data);
+
+    PF_Handle infoH = handleSuite->host_new_handle(sizeof(HRBInfo));
+    if (!infoH)
+        return PF_Err_OUT_OF_MEMORY;
+
+    HRBInfo* info = reinterpret_cast<HRBInfo*>(handleSuite->host_lock_handle(infoH));
+    if (!info)
+    {
+        handleSuite->host_dispose_handle(infoH);
+        return PF_Err_OUT_OF_MEMORY;
+    }
+
+    PF_ParamDef storage[P_COUNT];
+    PF_ParamDef* vals[P_COUNT];
+
+    std::memset(info, 0, sizeof(HRBInfo));
+
+    for (int i = 0; i < P_COUNT && !err; ++i)
+    {
+        AEFX_CLR_STRUCT(storage[i]);
+        vals[i] = &storage[i];
+        ERR(PF_CHECKOUT_PARAM(in_data, i + 1, in_data->current_time, in_data->time_step, in_data->time_scale,
+                              &storage[i]));
+    }
+
+    /* This effect samples the whole layer, so request the whole frame. */
+    req.rect.left = 0;
+    req.rect.top = 0;
+    req.rect.right = in_data->width;
+    req.rect.bottom = in_data->height;
+    req.field = PF_Field_FRAME;
+
+    ERR(extraP->cb->checkout_layer(in_data->effect_ref,
+                                   HRB_INPUT,
+                                   HRB_INPUT,
+                                   &req,
+                                   in_data->current_time,
+                                   in_data->time_step,
+                                   in_data->time_scale,
+                                   &in_result));
+
+    if (!err)
+    {
+        FillFromParams(in_data, vals, info);
+        ResolvePattern(info, in_data);
+        /* Worlds are layer aligned (see the note where result_rect is filled),
+           so no rect offsets are handed to the kernels. */
+    }
+
+    handleSuite->host_unlock_handle(infoH);
+    extraP->output->pre_render_data = infoH;
+
+    if (!err)
+    {
+        /* Measured behaviour: the worlds AE hands out are always the whole layer
+           starting at (0,0) - the request rect only says which region is needed,
+           it is *not* the world origin. So the result is the layer, clamped to
+           the request, and no offsets are passed to the kernels. */
+        PF_LRect res = in_result.result_rect;
+        if (res.left < outRect.left)
+            res.left = outRect.left;
+        if (res.top < outRect.top)
+            res.top = outRect.top;
+        if (res.right > outRect.right)
+            res.right = outRect.right;
+        if (res.bottom > outRect.bottom)
+            res.bottom = outRect.bottom;
+        if (res.right < res.left)
+            res.right = res.left;
+        if (res.bottom < res.top)
+            res.bottom = res.top;
+
+        extraP->output->result_rect = res;
+        UnionLRect(&in_result.max_result_rect, &extraP->output->max_result_rect);
+    }
+
+    return err;
+}
+
+static PF_Err SmartRender(PF_InData* in_data, PF_OutData* out_data, PF_SmartRenderExtra* extraP)
+{
+    PF_Err err = PF_Err_NONE, err2 = PF_Err_NONE;
+
+    PF_EffectWorld* inputP = NULL;
+    PF_EffectWorld* outputP = NULL;
+
+    AEFX_SuiteScoper<PF_HandleSuite1> handleSuite =
+        AEFX_SuiteScoper<PF_HandleSuite1>(in_data, kPFHandleSuite, kPFHandleSuiteVersion1, out_data);
+
+    HRBInfo* info = reinterpret_cast<HRBInfo*>(
+        handleSuite->host_lock_handle(reinterpret_cast<PF_Handle>(extraP->input->pre_render_data)));
+
+    if (!info)
+        return PF_Err_BAD_CALLBACK_PARAM;
+
+    ERR(extraP->cb->checkout_layer_pixels(in_data->effect_ref, HRB_INPUT, &inputP));
+    ERR(extraP->cb->checkout_output(in_data->effect_ref, &outputP));
+
+    if (!err && inputP && outputP)
+        err = HrbRenderWorld(in_data, out_data, inputP, outputP, info);
+
+    ERR2(extraP->cb->checkin_layer_pixels(in_data->effect_ref, HRB_INPUT));
+
+    return err;
+}
+
+/* ------------------------------------------------------------------ */
+/*  entry points                                                       */
+/* ------------------------------------------------------------------ */
+
+extern "C" DllExport PF_Err PluginDataEntryFunction2(PF_PluginDataPtr inPtr,
+                                                     PF_PluginDataCB2 inPluginDataCallBackPtr,
+                                                     SPBasicSuite* inSPBasicSuitePtr,
+                                                     const char* inHostName,
+                                                     const char* inHostVersion)
+{
+    PF_Err result = PF_Err_INVALID_CALLBACK;
+
+    result = PF_REGISTER_EFFECT_EXT2(inPtr,
+                                     inPluginDataCallBackPtr,
+                                     PLUGIN_NAME,
+                                     PLUGIN_MATCH,
+                                     "Hard Blur",
+                                     AE_RESERVED_INFO,
+                                     "EffectMain",
+                                     "https://www.adobe.com");
+
+    return result;
+}
+
+/* The PiPL refers to this name, so it must keep C linkage and be exported. */
+extern "C" DllExport PF_Err EffectMain(PF_Cmd cmd, PF_InData* in_data, PF_OutData* out_data,
+                                       PF_ParamDef* params[], PF_LayerDef* output, void* extra)
+{
+    PF_Err err = PF_Err_NONE;
+
+    try
+    {
+        switch (cmd)
+        {
+        case PF_Cmd_ABOUT:
+            err = About(in_data, out_data, params, output);
+            break;
+        case PF_Cmd_GLOBAL_SETUP:
+            err = GlobalSetup(in_data, out_data, params, output);
+            break;
+        case PF_Cmd_PARAMS_SETUP:
+            err = ParamsSetup(in_data, out_data, params, output);
+            break;
+        case PF_Cmd_RENDER:
+            err = Render(in_data, out_data, params, output);
+            break;
+        case PF_Cmd_SMART_PRE_RENDER:
+            err = PreRender(in_data, out_data, reinterpret_cast<PF_PreRenderExtra*>(extra));
+            break;
+        case PF_Cmd_SMART_RENDER:
+            err = SmartRender(in_data, out_data, reinterpret_cast<PF_SmartRenderExtra*>(extra));
+            break;
+        default:
+            break;
+        }
+    }
+    catch (PF_Err& thrown_err)
+    {
+        err = thrown_err;
+    }
+
+    return err;
+}

@@ -1,0 +1,87 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{7C1E9B52-3A4D-4F0B-9C7E-2B6A5D4E8F01}</ProjectGuid>
+    <RootNamespace>HardRadialBlur</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <!-- Which of the six effects this build produces. Override on the command line:
+       msbuild /p:HrbEffectId=2 /p:HrbName=RadHardBlur -->
+  <PropertyGroup>
+    <HrbEffectId Condition="'$(HrbEffectId)' == ''">1</HrbEffectId>
+    <HrbName Condition="'$(HrbName)' == ''">RotHardBlur</HrbName>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <PlatformToolset>v143</PlatformToolset>
+    <UseOfMfc>false</UseOfMfc>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <OutDir>$(ProjectDir)..\bin\</OutDir>
+    <IntDir>$(Platform)\$(Configuration)\$(HrbName)\</IntDir>
+    <TargetName>$(HrbName)</TargetName>
+    <TargetExt>.aex</TargetExt>
+    <IgnoreImportLibrary>true</IgnoreImportLibrary>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>D:\AE2026\AE_SDK\Examples\Headers;D:\AE2026\AE_SDK\Examples\Headers\SP;D:\AE2026\AE_SDK\Examples\Util;D:\AE2026\AE_SDK\Examples\Resources;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>MSWindows;WIN32;_WINDOWS;HRB_EFFECT=$(HrbEffectId);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <Optimization>MaxSpeed</Optimization>
+      <WarningLevel>Level3</WarningLevel>
+      <TreatWarningAsError>false</TreatWarningAsError>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+    </ClCompile>
+    <Link>
+      <OutputFile>$(OutDir)$(TargetName)$(TargetExt)</OutputFile>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <TargetMachine>MachineX64</TargetMachine>
+      <SubSystem>Windows</SubSystem>
+      <RandomizedBaseAddress>false</RandomizedBaseAddress>
+      <ImportLibrary>$(IntDir)$(TargetName).lib</ImportLibrary>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>MSWindows;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <Culture>0x0409</Culture>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\HrbCore.cpp" />
+    <ClCompile Include="..\HrbEffect.cpp" />
+    <ClCompile Include="D:\AE2026\AE_SDK\Examples\Util\Smart_Utils.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\HrbCore.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <CustomBuild Include="..\HrbPiPL.r">
+      <Message>Compiling the PiPL</Message>
+      <Command>cl /I "D:\AE2026\AE_SDK\Examples\Headers" /D MSWindows /D HRB_EFFECT=$(HrbEffectId) /EP "..\HrbPiPL.r" &gt; "$(IntDir)PiPL.rr"
+"D:\AE2026\AE_SDK\Examples\Resources\PiPLtool.exe" "$(IntDir)PiPL.rr" "$(IntDir)PiPL.rrc"
+cl /D "MSWindows" /EP "$(IntDir)PiPL.rrc" &gt; "$(IntDir)PiPL.rc"</Command>
+      <Outputs>$(IntDir)PiPL.rc</Outputs>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="$(IntDir)PiPL.rc" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

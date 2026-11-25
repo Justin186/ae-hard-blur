@@ -1,0 +1,23 @@
+# ---- build outputs ----
+HardRadialBlur/bin/
+HardRadialBlur/Win/x64/
+HardRadialBlur/Win/*.rc
+*.obj
+*.ilk
+*.pdb
+*.lib
+*.exp
+
+# ---- logs / temp ----
+*.log
+HardRadialBlur/rect_debug.log
+
+# ---- reverse engineering material (large, not part of the plugin) ----
+_tools/
+
+# ---- installers ----
+vs_buildtools_install.log
+
+# ---- stale mingw scratch ----
+HardRadialBlur/build_mingw/
+

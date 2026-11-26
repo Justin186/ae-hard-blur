@@ -821,7 +821,19 @@ static PF_Err RenderArcSamples(PF_InData* in_data, PF_EffectWorld* srcW, PF_Effe
        border the picture fades into the margin instead. */
     const bool clampMode = (outW <= W && outH <= H);
 
-    const int samples = info->precise ? 16 : 6;
+    /* Sample count follows the size of the sweep: a narrow blur needs only a few
+       taps, a wide one needs many. Keeping it proportional means small amounts
+       stay cheap while large ones stay clean. */
+    int samples = 0;
+    if (rotate)
+        samples = static_cast<int>(std::ceil(std::fabs(info->amountRad) * 180.0 / kPi / 4.0));
+    else
+        samples = static_cast<int>(std::ceil(std::fabs(info->amount) / 6.0));
+
+    if (info->precise)
+        samples = ClampI(samples, 12, 40);
+    else
+        samples = ClampI(samples, 6, 16);
 
     int threads = static_cast<int>(std::thread::hardware_concurrency());
     if (threads < 1)
@@ -841,12 +853,14 @@ static PF_Err RenderArcSamples(PF_InData* in_data, PF_EffectWorld* srcW, PF_Effe
                 const double u = px - cx;
                 const double v = py - cy;
 
-                /* Per pixel phase so neighbouring pixels sample different
-                   angles; the seams read as noise instead of rings. */
-                unsigned int hsh = static_cast<unsigned int>(x) * 73856093u ^ static_cast<unsigned int>(y) * 19349663u;
-                hsh ^= hsh >> 13;
-                hsh *= 1274126177u;
-                const double phase = static_cast<double>(hsh & 1023u) / 1024.0;
+                /* Interleaved gradient noise: a spatially correlated dither that
+                   reads as fine grain instead of white noise, so the same sample
+                   count looks much cleaner. Static per pixel, so it does not
+                   crawl over time. */
+                const double ign = 52.9829189 * std::fmod(0.06711056 * static_cast<double>(x) +
+                                                              0.00583715 * static_cast<double>(y),
+                                                          1.0);
+                const double phase = ign - std::floor(ign);
 
                 double acc[4] = {0.0, 0.0, 0.0, 0.0};
 

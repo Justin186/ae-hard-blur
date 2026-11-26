@@ -605,8 +605,18 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
         float* cur = bufA.data();
         float* nxt = bufB.data();
 
+        /* Without an expanded border the layer edge clamps, which keeps the frame
+           fully covered ("size preserved" in AviUtl). With the border expanded
+           AviUtl blurs the padded buffer instead, so samples outside the picture
+           fade instead of clamping - that is what makes the edge look continuous
+           instead of showing a hard frame boundary. */
+        const bool clampEdges = (outW <= W && outH <= H);
+
         for (int k = 0; k < passes; ++k)
         {
+            /* Narrow to wide. The wide taps have to come last: the expanded
+               margin only receives content through them, and any later pass
+               would average it back towards zero. */
             const double h = span / std::pow(2.0, static_cast<double>(passes + 1 - k));
             const double c = midFactor * h;
             const double a1 = c + h;
@@ -630,7 +640,6 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
                 for (int x = 0; x < outW; ++x)
                 {
                     const double px = static_cast<double>(x - offXi) + 0.5;
-                    const bool inside = (x - offXi >= 0 && x - offXi < W && y - offYi >= 0 && y - offYi < H);
                     const double u = px - cx;
                     const double v = py - cy;
 
@@ -653,15 +662,17 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
                     float p1[4], p2[4];
                     if (precise)
                     {
-                        SamplePlaneAt(cur, outW, outH, W, H, offXi, offYi, x1 - srcOffX, y1 - srcOffY, inside, p1);
-                        SamplePlaneAt(cur, outW, outH, W, H, offXi, offYi, x2 - srcOffX, y2 - srcOffY, inside, p2);
+                        SamplePlaneAt(cur, outW, outH, W, H, offXi, offYi, x1 - srcOffX, y1 - srcOffY,
+                                      clampEdges, p1);
+                        SamplePlaneAt(cur, outW, outH, W, H, offXi, offYi, x2 - srcOffX, y2 - srcOffY,
+                                      clampEdges, p2);
                     }
                     else
                     {
                         SampleNearestPlaneAt(cur, outW, outH, W, H, offXi, offYi, x1 - srcOffX, y1 - srcOffY,
-                                             inside, p1);
+                                             clampEdges, p1);
                         SampleNearestPlaneAt(cur, outW, outH, W, H, offXi, offYi, x2 - srcOffX, y2 - srcOffY,
-                                             inside, p2);
+                                             clampEdges, p2);
                     }
 
                     /* Planes are premultiplied, so a plain average is correct:

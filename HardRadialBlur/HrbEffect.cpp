@@ -424,49 +424,60 @@ static PF_Err FrameSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* 
     const double halfDiag = 0.5 * std::sqrt(static_cast<double>(in_data->width) * in_data->width +
                                            static_cast<double>(in_data->height) * in_data->height);
 
-    int e = 0;
+    int ex = 0, ey = 0;
 
-#if HRB_EFFECT == HRB_E_ROT_HARD || HRB_EFFECT == HRB_E_ROT_SMOOTH
-    e = static_cast<int>(std::ceil(halfDiag * std::fabs(v * kPi / 180.0) * 0.5));
-#elif HRB_EFFECT == HRB_E_RAD_HARD
-    e = static_cast<int>(std::ceil(halfDiag * std::fabs(v) * 0.01 * 0.5));
-#elif HRB_EFFECT == HRB_E_RAD_SMOOTH
-    e = static_cast<int>(std::ceil(halfDiag * std::fabs(v) / 100.0 * 0.5));
-#elif HRB_EFFECT == HRB_E_DIR_HARD
-    e = static_cast<int>(std::ceil(std::fabs(v) * 0.5));
+#if HRB_EFFECT == HRB_E_ROT_HARD || HRB_EFFECT == HRB_E_ROT_SMOOTH || HRB_EFFECT == HRB_E_WHIRL
+    /* Same rule as AviUtl's script: grow the canvas into a square whose side is
+       the layer diagonal, so the picture fits at any rotation. Independent of the
+       amount, exactly like the original "size preserve off" mode. */
+    (void)v;
+    const double diag = 2.0 * halfDiag;
+    ex = static_cast<int>(std::ceil((diag - in_data->width) * 0.5 + 1.0));
+    ey = static_cast<int>(std::ceil((diag - in_data->height) * 0.5 + 1.0));
 #else
-    /* whirlpool: the outer ring can travel up to ~the diagonal, scale with the
-       swirl amount instead of always using the worst case. */
-    double t = std::fabs(v * kPi / 180.0) / 1.5707963267948966;
-    if (t > 1.0)
-        t = 1.0;
-    e = static_cast<int>(std::ceil(halfDiag * t));
+    int e = 0;
+    #if HRB_EFFECT == HRB_E_RAD_HARD
+    e = static_cast<int>(std::ceil(halfDiag * std::fabs(v) * 0.01 * 0.5));
+    #elif HRB_EFFECT == HRB_E_RAD_SMOOTH
+    e = static_cast<int>(std::ceil(halfDiag * std::fabs(v) / 100.0 * 0.5));
+    #elif HRB_EFFECT == HRB_E_DIR_HARD
+    e = static_cast<int>(std::ceil(std::fabs(v) * 0.5));
+    #endif
+    ex = ey = e;
 #endif
 
-    if (e < 1)
-        e = 1;
-    if (e > 2048)
-        e = 2048;
+    if (ex < 1)
+        ex = 1;
+    if (ey < 1)
+        ey = 1;
+    if (ex > 2048)
+        ex = 2048;
+    if (ey > 2048)
+        ey = 2048;
 
     /* The smooth blurs hold two RGBA float planes of the whole output, so cap the
-       border to keep the buffer inside a sane memory budget (8 megapixels). */
+       border to keep the buffer inside a sane memory budget (6 megapixels). */
     {
         const double w = static_cast<double>(in_data->width);
         const double h = static_cast<double>(in_data->height);
-        const double areaLimit = 8.0e6;
-        const double a = (w + h) * (w + h) + 4.0 * (areaLimit - w * h);
-        if (a > 0.0)
+        const double areaLimit = 6.0e6;
+        const double area = (w + 2.0 * ex) * (h + 2.0 * ey);
+        if (area > areaLimit)
         {
-            const int eMax = static_cast<int>((std::sqrt(a) - (w + h)) * 0.25);
-            if (e > eMax)
-                e = eMax < 1 ? 1 : eMax;
+            const double s = std::sqrt(areaLimit / area);
+            ex = static_cast<int>(ex * s);
+            ey = static_cast<int>(ey * s);
+            if (ex < 1)
+                ex = 1;
+            if (ey < 1)
+                ey = 1;
         }
     }
 
-    out_data->width = in_data->width + 2 * e;
-    out_data->height = in_data->height + 2 * e;
-    out_data->origin.x = e;
-    out_data->origin.y = e;
+    out_data->width = in_data->width + 2 * ex;
+    out_data->height = in_data->height + 2 * ey;
+    out_data->origin.x = ex;
+    out_data->origin.y = ey;
 
     return PF_Err_NONE;
 }

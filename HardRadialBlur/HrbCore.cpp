@@ -138,6 +138,9 @@ static double Profile(double x, double amp, double eg, double base, int pattern)
 /* ------------------------------------------------------------------ */
 
 /* Bilinear tap at (sx, sy), accumulating into acc[0..3] = a, r, g, b.
+   AE hands effects straight (unpremultiplied) colour, so the samples are
+   premultiplied here; interpolating straight colour would darken every soft
+   edge. Divide the colour accumulators by acc[0] to get straight colour back.
    zeroOutside: taps outside the frame contribute nothing (the original module
    writes 0 there). Otherwise the coordinates are clamped to the edge. */
 template <typename PIX>
@@ -191,9 +194,12 @@ static inline void BilinearAcc(const char* srcBase, A_long srcRow, int W, int H,
     }
 
     acc[0] += p00.alpha * w00 + p10.alpha * w10 + p01.alpha * w01 + p11.alpha * w11;
-    acc[1] += p00.red * w00 + p10.red * w10 + p01.red * w01 + p11.red * w11;
-    acc[2] += p00.green * w00 + p10.green * w10 + p01.green * w01 + p11.green * w11;
-    acc[3] += p00.blue * w00 + p10.blue * w10 + p01.blue * w01 + p11.blue * w11;
+    acc[1] += p00.red * p00.alpha * w00 + p10.red * p10.alpha * w10 + p01.red * p01.alpha * w01 +
+              p11.red * p11.alpha * w11;
+    acc[2] += p00.green * p00.alpha * w00 + p10.green * p10.alpha * w10 + p01.green * p01.alpha * w01 +
+              p11.green * p11.alpha * w11;
+    acc[3] += p00.blue * p00.alpha * w00 + p10.blue * p10.alpha * w10 + p01.blue * p01.alpha * w01 +
+              p11.blue * p11.alpha * w11;
 }
 
 /* ------------------------------------------------------------------ */
@@ -382,10 +388,21 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
             }
 
             PIX* d = &dRow[x];
-            d->alpha = StoreChan<CH>(acc[0]);
-            d->red = StoreChan<CH>(acc[1]);
-            d->green = StoreChan<CH>(acc[2]);
-            d->blue = StoreChan<CH>(acc[3]);
+            const double a = acc[0];
+            if (a > 0.0)
+            {
+                /* Unpremultiply: acc holds sum(colour * alpha * weight). */
+                d->red = StoreChan<CH>(acc[1] / a);
+                d->green = StoreChan<CH>(acc[2] / a);
+                d->blue = StoreChan<CH>(acc[3] / a);
+            }
+            else
+            {
+                d->red = StoreChan<CH>(0.0);
+                d->green = StoreChan<CH>(0.0);
+                d->blue = StoreChan<CH>(0.0);
+            }
+            d->alpha = StoreChan<CH>(a);
         }
     }
 
@@ -537,10 +554,13 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
         float* dst = bufA.data() + static_cast<size_t>(y) * W * 4;
         for (int x = 0; x < W; ++x)
         {
-            dst[x * 4 + 0] = static_cast<float>(row[x].red / sc);
-            dst[x * 4 + 1] = static_cast<float>(row[x].green / sc);
-            dst[x * 4 + 2] = static_cast<float>(row[x].blue / sc);
-            dst[x * 4 + 3] = static_cast<float>(row[x].alpha / sc);
+            /* Planes hold premultiplied colour: AE gives straight colour, but
+               blending and interpolating it directly darkens soft edges. */
+            const float a = static_cast<float>(row[x].alpha / sc);
+            dst[x * 4 + 0] = static_cast<float>(row[x].red / sc) * a;
+            dst[x * 4 + 1] = static_cast<float>(row[x].green / sc) * a;
+            dst[x * 4 + 2] = static_cast<float>(row[x].blue / sc) * a;
+            dst[x * 4 + 3] = a;
         }
     }
 
@@ -618,24 +638,13 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
                         SampleNearestPlane(cur, W, H, x2 - srcOffX, y2 - srcOffY, p2);
                     }
 
-                    /* Alpha weighted blend, same as the original workers. */
-                    const float asum = p1[3] + p2[3];
+                    /* Planes are premultiplied, so a plain average is correct:
+                       colour and coverage fall together and no edge darkens. */
                     float* o = orow + static_cast<size_t>(x) * 4;
-
-                    if (asum == 0.0f)
-                    {
-                        o[0] = (p1[0] + p2[0]) * 0.5f;
-                        o[1] = (p1[1] + p2[1]) * 0.5f;
-                        o[2] = (p1[2] + p2[2]) * 0.5f;
-                        o[3] = 0.0f;
-                    }
-                    else
-                    {
-                        o[0] = (p1[0] * p1[3] + p2[0] * p2[3]) / asum;
-                        o[1] = (p1[1] * p1[3] + p2[1] * p2[3]) / asum;
-                        o[2] = (p1[2] * p1[3] + p2[2] * p2[3]) / asum;
-                        o[3] = asum * 0.5f;
-                    }
+                    o[0] = (p1[0] + p2[0]) * 0.5f;
+                    o[1] = (p1[1] + p2[1]) * 0.5f;
+                    o[2] = (p1[2] + p2[2]) * 0.5f;
+                    o[3] = (p1[3] + p2[3]) * 0.5f;
                 }
             }
 
@@ -663,10 +672,13 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
                     row[x].blue = StoreChan<CH>(0.0);
                     continue;
                 }
-                row[x].alpha = StoreChan<CH>(src[lx * 4 + 3] * sc);
-                row[x].red = StoreChan<CH>(src[lx * 4 + 0] * sc);
-                row[x].green = StoreChan<CH>(src[lx * 4 + 1] * sc);
-                row[x].blue = StoreChan<CH>(src[lx * 4 + 2] * sc);
+                /* Unpremultiply back to the straight colour AE expects. */
+                const float a = src[lx * 4 + 3];
+                const float inv = (a > 0.0f) ? (1.0f / a) : 0.0f;
+                row[x].alpha = StoreChan<CH>(a * sc);
+                row[x].red = StoreChan<CH>(src[lx * 4 + 0] * inv * sc);
+                row[x].green = StoreChan<CH>(src[lx * 4 + 1] * inv * sc);
+                row[x].blue = StoreChan<CH>(src[lx * 4 + 2] * inv * sc);
             }
         }
     }
@@ -689,10 +701,13 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
                     row[x].blue = StoreChan<CH>(0.0);
                     continue;
                 }
-                row[x].alpha = StoreChan<CH>(src[lx * 4 + 3] * sc);
-                row[x].red = StoreChan<CH>(src[lx * 4 + 0] * sc);
-                row[x].green = StoreChan<CH>(src[lx * 4 + 1] * sc);
-                row[x].blue = StoreChan<CH>(src[lx * 4 + 2] * sc);
+                /* Unpremultiply back to the straight colour AE expects. */
+                const float a = src[lx * 4 + 3];
+                const float inv = (a > 0.0f) ? (1.0f / a) : 0.0f;
+                row[x].alpha = StoreChan<CH>(a * sc);
+                row[x].red = StoreChan<CH>(src[lx * 4 + 0] * inv * sc);
+                row[x].green = StoreChan<CH>(src[lx * 4 + 1] * inv * sc);
+                row[x].blue = StoreChan<CH>(src[lx * 4 + 2] * inv * sc);
             }
         }
     }

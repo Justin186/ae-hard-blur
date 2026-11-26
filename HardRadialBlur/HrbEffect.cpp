@@ -30,13 +30,6 @@ static inline double ClampD(double v, double lo, double hi)
     return v;
 }
 
-/* Label for the shared border-expand checkbox, per UI language. */
-static const char* ExpandLabel(PF_InData* in_data, PF_OutData* out_data)
-{
-    static const char* k[3] = {"Expand Border", "扩展边界", "境界拡張"};
-    return k[HrbGetUILang(in_data, out_data)];
-}
-
 /* ------------------------------------------------------------------ */
 /*  per effect: names, parameter list, value mapping                   */
 /* ------------------------------------------------------------------ */
@@ -76,10 +69,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_FLOAT_SLIDERX(n[P_SEED], 0, 1000, 0, 1000, 1, 0, 0, 1, D_SEED);
 
-    AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
-
-    out_data->num_params = P_COUNT + 2;
+    out_data->num_params = P_COUNT + 1;
     return PF_Err_NONE;
 }
 
@@ -130,10 +120,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_FLOAT_SLIDERX(n[P_SEED], 0, 1000, 0, 1000, 1, 0, 0, 1, D_SEED);
 
-    AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
-
-    out_data->num_params = P_COUNT + 2;
+    out_data->num_params = P_COUNT + 1;
     return PF_Err_NONE;
 }
 
@@ -184,10 +171,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_FLOAT_SLIDERX(n[P_SEED], 0, 1000, 0, 1000, 1, 0, 0, 1, D_SEED);
 
-    AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
-
-    out_data->num_params = P_COUNT + 2;
+    out_data->num_params = P_COUNT + 1;
     return PF_Err_NONE;
 }
 
@@ -229,10 +213,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_POPUP(n[P_VARIATION], 2, 1, "0|1", D_VARIATION);
 
-    AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
-
-    out_data->num_params = P_COUNT + 2;
+    out_data->num_params = P_COUNT + 1;
     return PF_Err_NONE;
 }
 
@@ -285,10 +266,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_POPUP(n[P_KERNEL], 2, 1, kKernelChoices[HrbGetUILang(in_data, out_data)], D_KERNEL);
 
-    AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
-
-    out_data->num_params = P_COUNT + 2;
+    out_data->num_params = P_COUNT + 1;
     return PF_Err_NONE;
 }
 
@@ -346,10 +324,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_POPUP(n[P_KERNEL], 2, 1, kKernelChoices[HrbGetUILang(in_data, out_data)], D_KERNEL);
 
-    AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
-
-    out_data->num_params = P_COUNT + 2;
+    out_data->num_params = P_COUNT + 1;
     return PF_Err_NONE;
 }
 
@@ -400,95 +375,20 @@ static PF_Err GlobalSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
        Smart Render is off: this effect samples the whole frame anyway, so it
        buys no speed, and its pre-render caching mis-bound parameters on
        keyframed renders. 32 bit comps are therefore processed at 16 bpc. */
-    out_data->out_flags = PF_OutFlag_DEEP_COLOR_AWARE | PF_OutFlag_I_EXPAND_BUFFER;
+    out_data->out_flags = PF_OutFlag_DEEP_COLOR_AWARE;
     out_data->out_flags2 = PF_OutFlag2_SUPPORTS_THREADED_RENDERING;
 
     return PF_Err_NONE;
 }
 
-/* PF_Cmd_FRAME_SETUP: grow the output buffer so content pushed outside the layer
-   stays visible, like AviUtl's area expansion. The margin scales with the blur
-   amount, so a zero amount keeps the layer size. */
+/* PF_Cmd_FRAME_SETUP: the layer keeps its original size, matching AviUtl's
+   "size preserved" mode. */
 static PF_Err FrameSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
 {
     out_data->width = in_data->width;
     out_data->height = in_data->height;
     out_data->origin.x = 0;
     out_data->origin.y = 0;
-
-    /* Shared "Expand Border" checkbox, appended after each effect's own params. */
-    PF_ParamDef expand;
-    AEFX_CLR_STRUCT(expand);
-    if (PF_CHECKOUT_PARAM(in_data, P_COUNT + 1, in_data->current_time, in_data->time_step, in_data->time_scale,
-                          &expand) != PF_Err_NONE)
-        return PF_Err_NONE;
-    if (!expand.u.bd.value) /* unchecked: keep the layer size */
-        return PF_Err_NONE;
-
-    PF_ParamDef amt;
-    AEFX_CLR_STRUCT(amt);
-    if (PF_CHECKOUT_PARAM(in_data, P_AMOUNT + 1, in_data->current_time, in_data->time_step, in_data->time_scale,
-                          &amt) != PF_Err_NONE)
-        return PF_Err_NONE;
-
-    const double v = static_cast<double>(amt.u.fs_d.value);
-    const double halfDiag = 0.5 * std::sqrt(static_cast<double>(in_data->width) * in_data->width +
-                                           static_cast<double>(in_data->height) * in_data->height);
-
-    int ex = 0, ey = 0;
-
-#if HRB_EFFECT == HRB_E_ROT_HARD || HRB_EFFECT == HRB_E_ROT_SMOOTH || HRB_EFFECT == HRB_E_WHIRL
-    /* Same rule as AviUtl's script: grow the canvas into a square whose side is
-       the layer diagonal, so the picture fits at any rotation. Independent of the
-       amount, exactly like the original "size preserve off" mode. */
-    (void)v;
-    const double diag = 2.0 * halfDiag;
-    ex = static_cast<int>(std::ceil((diag - in_data->width) * 0.5 + 1.0));
-    ey = static_cast<int>(std::ceil((diag - in_data->height) * 0.5 + 1.0));
-#else
-    int e = 0;
-    #if HRB_EFFECT == HRB_E_RAD_HARD
-    e = static_cast<int>(std::ceil(halfDiag * std::fabs(v) * 0.01 * 0.5));
-    #elif HRB_EFFECT == HRB_E_RAD_SMOOTH
-    e = static_cast<int>(std::ceil(halfDiag * std::fabs(v) / 100.0 * 0.5));
-    #elif HRB_EFFECT == HRB_E_DIR_HARD
-    e = static_cast<int>(std::ceil(std::fabs(v) * 0.5));
-    #endif
-    ex = ey = e;
-#endif
-
-    if (ex < 1)
-        ex = 1;
-    if (ey < 1)
-        ey = 1;
-    if (ex > 2048)
-        ex = 2048;
-    if (ey > 2048)
-        ey = 2048;
-
-    /* The smooth blurs hold two RGBA float planes of the whole output, so cap the
-       border to keep the buffer inside a sane memory budget (6 megapixels). */
-    {
-        const double w = static_cast<double>(in_data->width);
-        const double h = static_cast<double>(in_data->height);
-        const double areaLimit = 6.0e6;
-        const double area = (w + 2.0 * ex) * (h + 2.0 * ey);
-        if (area > areaLimit)
-        {
-            const double s = std::sqrt(areaLimit / area);
-            ex = static_cast<int>(ex * s);
-            ey = static_cast<int>(ey * s);
-            if (ex < 1)
-                ex = 1;
-            if (ey < 1)
-                ey = 1;
-        }
-    }
-
-    out_data->width = in_data->width + 2 * ex;
-    out_data->height = in_data->height + 2 * ey;
-    out_data->origin.x = ex;
-    out_data->origin.y = ey;
 
     return PF_Err_NONE;
 }

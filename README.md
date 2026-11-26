@@ -7,6 +7,8 @@ Six displacement blur effects for Adobe After Effects, ported from the AviUtl sc
 
 Each effect ships as its own `.aex` and appears under the **Hard Blur** category.
 
+[![Latest release](https://img.shields.io/github/v/release/Justin186/ae-hard-blur?display_name=tag)](https://github.com/Justin186/ae-hard-blur/releases/latest) — **[Download the latest build](https://github.com/Justin186/ae-hard-blur/releases/latest)** (After Effects 2026, Windows x64)
+
 ---
 
 ## Effects

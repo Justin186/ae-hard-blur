@@ -821,19 +821,9 @@ static PF_Err RenderArcSamples(PF_InData* in_data, PF_EffectWorld* srcW, PF_Effe
        border the picture fades into the margin instead. */
     const bool clampMode = (outW <= W && outH <= H);
 
-    /* Sample count follows the size of the sweep: a narrow blur needs only a few
-       taps, a wide one needs many. Keeping it proportional means small amounts
-       stay cheap while large ones stay clean. */
-    int samples = 0;
-    if (rotate)
-        samples = static_cast<int>(std::ceil(std::fabs(info->amountRad) * 180.0 / kPi / 4.0));
-    else
-        samples = static_cast<int>(std::ceil(std::fabs(info->amount) / 6.0));
-
-    if (info->precise)
-        samples = ClampI(samples, 12, 40);
-    else
-        samples = ClampI(samples, 6, 16);
+    /* Fixed sample count: 16 for high quality, 6 for low. Cost stays flat across
+       amounts, which matters more than extra taps on very wide sweeps. */
+    const int samples = info->precise ? 16 : 6;
 
     int threads = static_cast<int>(std::thread::hardware_concurrency());
     if (threads < 1)

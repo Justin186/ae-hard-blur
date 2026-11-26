@@ -609,32 +609,27 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
             nxt = tmp;
         }
 
-        /* Copy the plane buffer out; pixels outside the source buffer belong to
-           the expanded margin and stay transparent. */
+        /* Write the result out. The frame is sampled at every output pixel - not
+           copied one to one - so the margin opened by "Expand Border" picks up
+           the clamped edge content, which is exactly what the border expansion
+           is for. */
         for (int y = 0; y < outH; ++y)
         {
             PIX* row = reinterpret_cast<PIX*>(dstBase + static_cast<A_long>(y) * dstRow);
-            const int ly = static_cast<int>(std::floor(y + dyOff));
-            const bool rowIn = (ly >= 0 && ly < H);
-            const float* src = cur + static_cast<size_t>(rowIn ? ly : 0) * W * 4;
+            const double sy = static_cast<double>(y) + dyOff + 0.5;
+
             for (int x = 0; x < outW; ++x)
             {
-                const int lx = static_cast<int>(std::floor(x + dxOff));
-                if (!rowIn || lx < 0 || lx >= W)
-                {
-                    row[x].alpha = StoreChan<CH>(0.0);
-                    row[x].red = StoreChan<CH>(0.0);
-                    row[x].green = StoreChan<CH>(0.0);
-                    row[x].blue = StoreChan<CH>(0.0);
-                    continue;
-                }
+                float p[4];
+                SamplePlane(cur, W, H, static_cast<double>(x) + dxOff + 0.5, sy, p);
+
                 /* Unpremultiply back to the straight colour AE expects. */
-                const float a = src[lx * 4 + 3];
+                const float a = p[3];
                 const float inv = (a > 0.0f) ? (1.0f / a) : 0.0f;
                 row[x].alpha = StoreChan<CH>(a * sc);
-                row[x].red = StoreChan<CH>(src[lx * 4 + 0] * inv * sc);
-                row[x].green = StoreChan<CH>(src[lx * 4 + 1] * inv * sc);
-                row[x].blue = StoreChan<CH>(src[lx * 4 + 2] * inv * sc);
+                row[x].red = StoreChan<CH>(p[0] * inv * sc);
+                row[x].green = StoreChan<CH>(p[1] * inv * sc);
+                row[x].blue = StoreChan<CH>(p[2] * inv * sc);
             }
         }
     }
@@ -643,27 +638,20 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
         for (int y = 0; y < outH; ++y)
         {
             PIX* row = reinterpret_cast<PIX*>(dstBase + static_cast<A_long>(y) * dstRow);
-            const int ly = static_cast<int>(std::floor(y + dyOff));
-            const bool rowIn = (ly >= 0 && ly < H);
-            const float* src = bufA.data() + static_cast<size_t>(rowIn ? ly : 0) * W * 4;
+            const double sy = static_cast<double>(y) + dyOff + 0.5;
+
             for (int x = 0; x < outW; ++x)
             {
-                const int lx = static_cast<int>(std::floor(x + dxOff));
-                if (!rowIn || lx < 0 || lx >= W)
-                {
-                    row[x].alpha = StoreChan<CH>(0.0);
-                    row[x].red = StoreChan<CH>(0.0);
-                    row[x].green = StoreChan<CH>(0.0);
-                    row[x].blue = StoreChan<CH>(0.0);
-                    continue;
-                }
+                float p[4];
+                SamplePlane(bufA.data(), W, H, static_cast<double>(x) + dxOff + 0.5, sy, p);
+
                 /* Unpremultiply back to the straight colour AE expects. */
-                const float a = src[lx * 4 + 3];
+                const float a = p[3];
                 const float inv = (a > 0.0f) ? (1.0f / a) : 0.0f;
                 row[x].alpha = StoreChan<CH>(a * sc);
-                row[x].red = StoreChan<CH>(src[lx * 4 + 0] * inv * sc);
-                row[x].green = StoreChan<CH>(src[lx * 4 + 1] * inv * sc);
-                row[x].blue = StoreChan<CH>(src[lx * 4 + 2] * inv * sc);
+                row[x].red = StoreChan<CH>(p[0] * inv * sc);
+                row[x].green = StoreChan<CH>(p[1] * inv * sc);
+                row[x].blue = StoreChan<CH>(p[2] * inv * sc);
             }
         }
     }

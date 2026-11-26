@@ -32,9 +32,12 @@ Each effect ships as its own `.aex` and appears under the **Hard Blur** category
 - **Algorithm** (Rotate Blur / Radial Blur) – Multi pass (default) is the AviUtl style cascade; Single pass samples the arc once per pixel, which is several times faster and slightly softer.
 - **Pattern** – random seed. Same value = reproducible; 0 = one seed per frame.
 - **Variation** (whirlpool only) – 0 = angle ∝ (r/R)², 1 = angle ∝ r/R.
+- **Expand Border** (checkbox, off by default) – grows the output canvas by the blur amount so content pushed outside the layer stays visible.
+
+## Behaviour
 
 - **Out-of-frame samples** clamp to the layer edge, exactly like the original module, so a blurred frame keeps its edge colour instead of fading to black. Colours are blended in premultiplied space, so soft alpha edges keep their colour.
-
+- **Expand Border** uses `PF_OutFlag_I_EXPAND_BUFFER` and grows the output buffer in `PF_Cmd_FRAME_SETUP`. After Effects cannot resize a layer, so this is the equivalent mechanism; when unchecked the layer keeps its original size.
 - **Smart Render is off**: the effect always samples the whole frame, so Smart Render brings no speed benefit and its pre-render cache once mis-bound parameters on keyframed renders. 32-bit projects are processed at 16 bpc.
 - **Speed**: rotate-hard and whirlpool only need a radius-dependent angle, so they use a radius lookup table (0.25 px steps) instead of per-pixel trigonometry.
 
@@ -71,7 +74,7 @@ HardRadialBlur/
 
 - The smooth blurs use a pass count derived from "smallest outer step ≤ 0.5 px"; the original uses a `pow`
   formula that was not fully recovered, so the look is close but not guaranteed pixel-identical.
-- Out-of-frame samples clamp to the layer edge, so the layer keeps its original size, as in AviUtl with “size preserved”.
+- After Effects cannot resize a layer; only **Expand Border** keeps content that moves outside it.
 - 32-bit projects are processed at 16 bpc (see above).
 
 ## Credits

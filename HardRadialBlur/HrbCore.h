@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #ifndef HRB_CORE_H
 #define HRB_CORE_H
 
@@ -21,6 +21,9 @@
 #endif
 
 #define HRB_INPUT 0
+
+/* Disk id of the shared "border expand" switch, appended to every effect. */
+#define HRB_DISK_EXPAND 200
 
 /* One effect per compiled binary: HRB_EFFECT selects which one. */
 #define HRB_E_ROT_HARD 1

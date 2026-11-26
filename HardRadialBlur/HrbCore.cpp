@@ -234,7 +234,7 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
 
     /* Expanded border: outside the picture is transparent padding, so the margin
        shows the real stepped blur. Keep size: clamp, the layer stays covered. */
-    const bool zeroOutside = (outW > W || outH > H);
+    const bool zeroOutside = (outW > W || outH > H) || !info->clampEdge;
 
     /* Everything is normalized against the *actual* render resolution, so the
        look does not change between Full / Half / Third quality previews. */
@@ -440,7 +440,8 @@ template <> inline double ChanScale<PF_FpShort>() { return 1.0; }
    original module does with its buffer. Clamping (instead of dropping the tap)
    matters: it lets content keep spreading through the expanded border, so later
    passes can smooth it. Dropping the taps leaves hard edged polygons out there. */
-static inline void SamplePlaneAt(const float* buf, int planeW, int planeH, double sx, double sy, float out[4])
+static inline void SamplePlaneAt(const float* buf, int planeW, int planeH, double sx, double sy,
+                                 bool zeroOutside, float out[4])
 {
     const double fx = sx - 0.5;
     const double fy = sy - 0.5;
@@ -460,10 +461,34 @@ static inline void SamplePlaneAt(const float* buf, int planeW, int planeH, doubl
     const float* p01 = buf + (static_cast<size_t>(cy1) * planeW + cx0) * 4;
     const float* p11 = buf + (static_cast<size_t>(cy1) * planeW + cx1) * 4;
 
-    const double w00 = (1.0 - tx) * (1.0 - ty);
-    const double w10 = tx * (1.0 - ty);
-    const double w01 = (1.0 - tx) * ty;
-    const double w11 = tx * ty;
+    double w00 = (1.0 - tx) * (1.0 - ty);
+    double w10 = tx * (1.0 - ty);
+    double w01 = (1.0 - tx) * ty;
+    double w11 = tx * ty;
+
+    if (zeroOutside)
+    {
+        if (x0 < 0 || x0 >= planeW)
+        {
+            w00 = 0.0;
+            w01 = 0.0;
+        }
+        if (x0 + 1 < 0 || x0 + 1 >= planeW)
+        {
+            w10 = 0.0;
+            w11 = 0.0;
+        }
+        if (y0 < 0 || y0 >= planeH)
+        {
+            w00 = 0.0;
+            w10 = 0.0;
+        }
+        if (y0 + 1 < 0 || y0 + 1 >= planeH)
+        {
+            w01 = 0.0;
+            w11 = 0.0;
+        }
+    }
 
     for (int c = 0; c < 4; ++c)
         out[c] = static_cast<float>(p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11);
@@ -471,10 +496,19 @@ static inline void SamplePlaneAt(const float* buf, int planeW, int planeH, doubl
 
 /* Nearest tap, as the original's fast worker (RotBlur_L) reads it. */
 static inline void SampleNearestPlaneAt(const float* buf, int planeW, int planeH, double sx, double sy,
-                                        float out[4])
+                                        bool zeroOutside, float out[4])
 {
-    const int px = ClampI(static_cast<int>(std::floor(sx)), 0, planeW - 1);
-    const int py = ClampI(static_cast<int>(std::floor(sy)), 0, planeH - 1);
+    const int rx = static_cast<int>(std::floor(sx));
+    const int ry = static_cast<int>(std::floor(sy));
+
+    if (zeroOutside && (rx < 0 || rx >= planeW || ry < 0 || ry >= planeH))
+    {
+        out[0] = out[1] = out[2] = out[3] = 0.0f;
+        return;
+    }
+
+    const int px = ClampI(rx, 0, planeW - 1);
+    const int py = ClampI(ry, 0, planeH - 1);
     const float* p = buf + (static_cast<size_t>(py) * planeW + px) * 4;
 
     out[0] = p[0];
@@ -600,6 +634,10 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
         float* cur = bufA.data();
         float* nxt = bufB.data();
 
+        /* Expanded border, or the clamp switch turned off: outside the plane is
+           transparent instead of being clamped to the edge. */
+        const bool zeroOutside = (outW > W || outH > H) || !info->clampEdge;
+
         int threads = static_cast<int>(std::thread::hardware_concurrency());
         if (threads < 1)
             threads = 1;
@@ -660,13 +698,13 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
                         float p1[4], p2[4];
                         if (precise)
                         {
-                            SamplePlaneAt(cur, outW, outH, x1 - srcOffX + ox, y1 - srcOffY + oy, p1);
-                            SamplePlaneAt(cur, outW, outH, x2 - srcOffX + ox, y2 - srcOffY + oy, p2);
+                            SamplePlaneAt(cur, outW, outH, x1 - srcOffX + ox, y1 - srcOffY + oy, zeroOutside, p1);
+                            SamplePlaneAt(cur, outW, outH, x2 - srcOffX + ox, y2 - srcOffY + oy, zeroOutside, p2);
                         }
                         else
                         {
-                            SampleNearestPlaneAt(cur, outW, outH, x1 - srcOffX + ox, y1 - srcOffY + oy, p1);
-                            SampleNearestPlaneAt(cur, outW, outH, x2 - srcOffX + ox, y2 - srcOffY + oy, p2);
+                            SampleNearestPlaneAt(cur, outW, outH, x1 - srcOffX + ox, y1 - srcOffY + oy, zeroOutside, p1);
+                            SampleNearestPlaneAt(cur, outW, outH, x2 - srcOffX + ox, y2 - srcOffY + oy, zeroOutside, p2);
                         }
 
                         /* Planes are premultiplied, so a plain average is correct:
@@ -850,7 +888,7 @@ static PF_Err RenderArcSamples(PF_InData* in_data, PF_EffectWorld* srcW, PF_Effe
 
     /* Clamped taps keep the frame covered ("size preserved"); with an expanded
        border the picture fades into the margin instead. */
-    const bool clampMode = (outW <= W && outH <= H);
+    const bool clampMode = (outW <= W && outH <= H) && (info->clampEdge != 0);
 
     /* Fixed sample count: 16 for high quality, 6 for low. Cost stays flat across
        amounts, which matters more than extra taps on very wide sweeps. */

@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #ifndef HRB_CORE_H
 #define HRB_CORE_H
 
@@ -24,6 +24,9 @@
 
 /* Disk id of the shared "border expand" switch, appended to every effect. */
 #define HRB_DISK_EXPAND 200
+
+/* Disk id of the shared "clamp out-of-frame samples" switch. */
+#define HRB_DISK_CLAMP 201
 
 /* One effect per compiled binary: HRB_EFFECT selects which one. */
 #define HRB_E_ROT_HARD 1
@@ -54,6 +57,7 @@ typedef struct HRBInfo
     int    quality;         // smooth blurs: 0 = highest sample density, each step halves the pass count
     int    precise;         // rotate smooth: 1 = bilinear taps (AviUtl high precision), 0 = nearest taps
     int    kernel;          // smooth blurs: 0 = multi pass cascade (AviUtl style), 1 = single pass arc sampling
+    int    clampEdge;       // 1 = out-of-frame samples clamp to the edge, 0 = they count as transparent
     /* Smart Render world placement. AE hands out the rects either in layer or in
        already downsampled coordinates; srcRectW/H let the kernel derive which
        one is in use instead of hard coding an assumption. */

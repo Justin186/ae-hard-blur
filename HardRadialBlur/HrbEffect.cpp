@@ -39,6 +39,13 @@ static const char* KeepSizeLabel(PF_InData* in_data, PF_OutData* out_data)
     return k[HrbGetUILang(in_data, out_data)];
 }
 
+/* Label for the shared "clamp edge samples" checkbox. */
+static const char* ClampLabel(PF_InData* in_data, PF_OutData* out_data)
+{
+    static const char* k[3] = {"Clamp Edge", "边缘钳制", "端をクランプ"};
+    return k[HrbGetUILang(in_data, out_data)];
+}
+
 /* ------------------------------------------------------------------ */
 /*  per effect: names, parameter list, value mapping                   */
 /* ------------------------------------------------------------------ */
@@ -80,8 +87,10 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
 
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(ClampLabel(in_data, out_data), TRUE, 0, HRB_DISK_CLAMP);
 
-    out_data->num_params = P_COUNT + 2;
+    out_data->num_params = P_COUNT + 3;
     return PF_Err_NONE;
 }
 
@@ -134,8 +143,10 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
 
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(ClampLabel(in_data, out_data), TRUE, 0, HRB_DISK_CLAMP);
 
-    out_data->num_params = P_COUNT + 2;
+    out_data->num_params = P_COUNT + 3;
     return PF_Err_NONE;
 }
 
@@ -188,8 +199,10 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
 
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(ClampLabel(in_data, out_data), TRUE, 0, HRB_DISK_CLAMP);
 
-    out_data->num_params = P_COUNT + 2;
+    out_data->num_params = P_COUNT + 3;
     return PF_Err_NONE;
 }
 
@@ -233,8 +246,10 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
 
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(ClampLabel(in_data, out_data), TRUE, 0, HRB_DISK_CLAMP);
 
-    out_data->num_params = P_COUNT + 2;
+    out_data->num_params = P_COUNT + 3;
     return PF_Err_NONE;
 }
 
@@ -289,8 +304,10 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
 
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(ClampLabel(in_data, out_data), TRUE, 0, HRB_DISK_CLAMP);
 
-    out_data->num_params = P_COUNT + 2;
+    out_data->num_params = P_COUNT + 3;
     return PF_Err_NONE;
 }
 
@@ -350,8 +367,10 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
 
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(ClampLabel(in_data, out_data), TRUE, 0, HRB_DISK_CLAMP);
 
-    out_data->num_params = P_COUNT + 2;
+    out_data->num_params = P_COUNT + 3;
     return PF_Err_NONE;
 }
 
@@ -502,6 +521,9 @@ static PF_Err Render(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* para
     /* params[0] is the input layer, the effect parameters follow in order. */
     FillFromParams(in_data, params + 1, &info);
     ResolvePattern(&info, in_data);
+
+    /* Shared switches sit after each effect's own parameters. */
+    info.clampEdge = params[P_COUNT + 2]->u.bd.value ? 1 : 0;
 
     /* The output buffer is grown by FrameSetup; map output pixels back to layer
        coordinates. */

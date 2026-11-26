@@ -51,6 +51,7 @@ typedef struct HRBInfo
     double base;            // base offset, -1..1
     int    pattern;         // random seed
     int    variation;       // whirlpool variation switch
+    int    quality;         // smooth blurs: 0 = highest sample density, each step halves the pass count
     /* Smart Render world placement. AE hands out the rects either in layer or in
        already downsampled coordinates; srcRectW/H let the kernel derive which
        one is in use instead of hard coding an assumption. */

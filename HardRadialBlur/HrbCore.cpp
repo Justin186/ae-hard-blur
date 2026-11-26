@@ -529,6 +529,11 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
         int passes = static_cast<int>(std::ceil(std::log(steps) / std::log(2.0))) - 1;
         passes = ClampI(passes, 3, 12);
 
+        /* "Sample precision": each step halves the number of passes, which
+           widens the smallest step and therefore the visible stair casing. */
+        if (info->quality > 0)
+            passes = ClampI(passes >> info->quality, 1, 12);
+
         float* cur = bufA.data();
         float* nxt = bufB.data();
 

@@ -251,13 +251,13 @@ static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
 #define PLUGIN_MATCH "HRB RotateBlur"
 #define PLUGIN_DESC "\nSmooth rotation blur.\rPort of AviUtl RotBlur (T_RotBlur_Module)."
 
-enum { P_CENTER = 0, P_AMOUNT, P_BASE, P_COUNT };
-enum { D_CENTER = 1, D_AMOUNT, D_BASE };
+enum { P_CENTER = 0, P_AMOUNT, P_BASE, P_QUALITY, P_COUNT };
+enum { D_CENTER = 1, D_AMOUNT, D_BASE, D_QUALITY = 4 };
 
 static const char* kNames[3][P_COUNT] = {
-    {"Center", "Blur Amount (deg)", "Base Position"},
-    {"中心", "模糊量（度）", "基准位置"},
-    {"中心", "ブラー量（度）", "基準位置"},
+    {"Center", "Blur Amount (deg)", "Base Position", "Downsample"},
+    {"中心", "模糊量（度）", "基准位置", "降采样"},
+    {"中心", "ブラー量（度）", "基準位置", "解像度ダウン"},
 };
 
 static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
@@ -271,6 +271,8 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_FLOAT_SLIDERX(n[P_AMOUNT], 0, 1000, 0, 1000, 30, 1, 0, 1, D_AMOUNT);
     AEFX_CLR_STRUCT(def);
     PF_ADD_FLOAT_SLIDERX(n[P_BASE], -100, 100, -100, 100, 0, 1, 0, 1, D_BASE);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(n[P_QUALITY], 0, 4, 0, 4, 0, 0, 0, 1, D_QUALITY);
 
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
@@ -286,6 +288,13 @@ static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
     info->cy = static_cast<double>(v[P_CENTER]->u.td.y_value) / 65536.0;
     info->amountRad = static_cast<double>(v[P_AMOUNT]->u.fs_d.value) * kPi / 180.0;
     info->base = ClampD(static_cast<double>(v[P_BASE]->u.fs_d.value), -100.0, 100.0) / 100.0;
+    /* 0 = full precision, each step halves the pass count. */
+    int q = static_cast<int>(v[P_QUALITY]->u.fs_d.value + 0.5);
+    if (q < 0)
+        q = 0;
+    if (q > 4)
+        q = 4;
+    info->quality = q;
 }
 
 #elif HRB_EFFECT == HRB_E_RAD_SMOOTH
@@ -329,6 +338,7 @@ static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
     info->cy = static_cast<double>(v[P_CENTER]->u.td.y_value) / 65536.0;
     info->amount = static_cast<double>(v[P_AMOUNT]->u.fs_d.value);
     info->base = ClampD(static_cast<double>(v[P_BASE]->u.fs_d.value), -100.0, 100.0) / 100.0;
+    info->quality = 0;
 }
 
 #else

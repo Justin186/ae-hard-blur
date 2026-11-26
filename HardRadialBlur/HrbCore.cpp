@@ -456,6 +456,26 @@ static inline void SamplePlane(const float* buf, int W, int H, double sx, double
         out[c] = static_cast<float>(p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11);
 }
 
+/* Nearest tap, as the original's fast worker (RotBlur_L) reads it: floor to a
+   pixel, and a tap outside the frame contributes nothing. */
+static inline void SampleNearestPlane(const float* buf, int W, int H, double sx, double sy, float out[4])
+{
+    const int x = static_cast<int>(std::floor(sx));
+    const int y = static_cast<int>(std::floor(sy));
+
+    if (x < 0 || x >= W || y < 0 || y >= H)
+    {
+        out[0] = out[1] = out[2] = out[3] = 0.0f;
+        return;
+    }
+
+    const float* p = buf + (static_cast<size_t>(y) * W + x) * 4;
+    out[0] = p[0];
+    out[1] = p[1];
+    out[2] = p[2];
+    out[3] = p[3];
+}
+
 template <typename PIX>
 static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld* dstW,
                             const HRBInfo* info)
@@ -496,6 +516,11 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
     const double srcOffY = static_cast<double>(info->srcOffY) * rectScale;
 
     const bool rotate = (info->mode == HRB_E_ROT_SMOOTH);
+
+    /* Rotate Blur only: the original has two workers, a fast one that snaps each
+       tap to a pixel and a high precision one that interpolates. Radial Blur has
+       a single worker, which always interpolates. */
+    const bool precise = !rotate || (info->precise != 0);
 
     /* Total sweep, matching the Lua wrapper: rotate spans Br radians, radial
        spans Br/100 in scale units, both shifted by the base position. */
@@ -554,12 +579,14 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
 
             for (int y = 0; y < H; ++y)
             {
-                const double py = static_cast<double>(y) + dyOff + 0.5;
+                /* The planes live in layer space, so no output origin offset here;
+                   dxOff/dyOff only apply when mapping the result to the output. */
+                const double py = static_cast<double>(y) + 0.5;
                 float* orow = nxt + static_cast<size_t>(y) * W * 4;
 
                 for (int x = 0; x < W; ++x)
                 {
-                    const double px = static_cast<double>(x) + dxOff + 0.5;
+                    const double px = static_cast<double>(x) + 0.5;
                     const double u = px - cx;
                     const double v = py - cy;
 
@@ -580,8 +607,16 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
                     }
 
                     float p1[4], p2[4];
-                    SamplePlane(cur, W, H, x1 - srcOffX, y1 - srcOffY, p1);
-                    SamplePlane(cur, W, H, x2 - srcOffX, y2 - srcOffY, p2);
+                    if (precise)
+                    {
+                        SamplePlane(cur, W, H, x1 - srcOffX, y1 - srcOffY, p1);
+                        SamplePlane(cur, W, H, x2 - srcOffX, y2 - srcOffY, p2);
+                    }
+                    else
+                    {
+                        SampleNearestPlane(cur, W, H, x1 - srcOffX, y1 - srcOffY, p1);
+                        SampleNearestPlane(cur, W, H, x2 - srcOffX, y2 - srcOffY, p2);
+                    }
 
                     /* Alpha weighted blend, same as the original workers. */
                     const float asum = p1[3] + p2[3];

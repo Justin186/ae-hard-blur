@@ -251,14 +251,16 @@ static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
 #define PLUGIN_MATCH "HRB RotateBlur"
 #define PLUGIN_DESC "\nSmooth rotation blur.\rPort of AviUtl RotBlur (T_RotBlur_Module)."
 
-enum { P_CENTER = 0, P_AMOUNT, P_BASE, P_QUALITY, P_COUNT };
-enum { D_CENTER = 1, D_AMOUNT, D_BASE, D_QUALITY = 4 };
+enum { P_CENTER = 0, P_AMOUNT, P_BASE, P_QUALITY, P_HQ, P_COUNT };
+enum { D_CENTER = 1, D_AMOUNT, D_BASE, D_QUALITY = 4, D_HQ = 5 };
 
 static const char* kNames[3][P_COUNT] = {
-    {"Center", "Blur Amount (deg)", "Base Position", "Downsample"},
-    {"中心", "模糊量（度）", "基准位置", "降采样"},
-    {"中心", "ブラー量（度）", "基準位置", "解像度ダウン"},
+    {"Center", "Blur Amount (deg)", "Base Position", "Downsample", "Quality"},
+    {"中心", "模糊量（度）", "基准位置", "降采样", "质量"},
+    {"中心", "ブラー量（度）", "基準位置", "解像度ダウン", "品質"},
 };
+
+static const char* kQualityChoices[3] = {"High|Low", "高|低", "高|低"};
 
 static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
 {
@@ -268,11 +270,13 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_POINT(n[P_CENTER], 50, 50, 0, D_CENTER);
     AEFX_CLR_STRUCT(def);
-    PF_ADD_FLOAT_SLIDERX(n[P_AMOUNT], 0, 1000, 0, 1000, 30, 1, 0, 1, D_AMOUNT);
+    PF_ADD_FLOAT_SLIDERX(n[P_AMOUNT], 0, 1000, 0, 1000, 30, 0, 0, 1, D_AMOUNT);
     AEFX_CLR_STRUCT(def);
     PF_ADD_FLOAT_SLIDERX(n[P_BASE], -100, 100, -100, 100, 0, 1, 0, 1, D_BASE);
     AEFX_CLR_STRUCT(def);
     PF_ADD_FLOAT_SLIDERX(n[P_QUALITY], 0, 4, 0, 4, 0, 0, 0, 1, D_QUALITY);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POPUP(n[P_HQ], 2, 1, kQualityChoices[HrbGetUILang(in_data, out_data)], D_HQ);
 
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
@@ -295,6 +299,10 @@ static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
     if (q > 4)
         q = 4;
     info->quality = q;
+
+    /* High = bilinear taps (the original's high precision worker, its default);
+       Low = nearest taps, the faster AviUtl variant. */
+    info->precise = (v[P_HQ]->u.pd.value == 1) ? 1 : 0;
 }
 
 #elif HRB_EFFECT == HRB_E_RAD_SMOOTH
@@ -339,6 +347,7 @@ static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
     info->amount = static_cast<double>(v[P_AMOUNT]->u.fs_d.value);
     info->base = ClampD(static_cast<double>(v[P_BASE]->u.fs_d.value), -100.0, 100.0) / 100.0;
     info->quality = 0;
+    info->precise = 1;
 }
 
 #else

@@ -32,11 +32,12 @@ Each effect ships as its own `.aex` and appears under the **Hard Blur** category
 - **Algorithm** (Rotate Blur / Radial Blur) – Multi pass (default) is the AviUtl style cascade; Single pass samples the arc once per pixel, which is several times faster and slightly softer.
 - **Pattern** – random seed. Same value = reproducible; 0 = one seed per frame.
 - **Variation** (whirlpool only) – 0 = angle ∝ (r/R)², 1 = angle ∝ r/R.
-- **Keep Size** (checkbox, on by default) – checked, the layer keeps its size and out-of-frame samples clamp to its edge. Unchecked grows the canvas so the blur can spill outside the layer.
+- **Keep Size** (checkbox, on by default) – checked, the layer keeps its size. Unchecked grows the canvas so the blur can spill outside the layer.
+- **Border** (popup) – how out-of-frame samples are handled: Clamp (default, edge pixel, nothing is eaten), Reflect (mirrored continuation), Tile (repeats), Transparent (dropped, AviUtl parity; the edge gets stepped gaps).
 
 ## Behaviour
 
-- **Out-of-frame samples** clamp to the layer edge, exactly like the original module, so a blurred frame keeps its edge colour instead of fading to black. Colours are blended in premultiplied space, so soft alpha edges keep their colour.
+- **Out-of-frame samples** follow the **Border** popup: clamp/reflect/tile extend the picture before sampling, transparent drops those taps (the original module’s behaviour, which eats the frame edge). Colours are blended in premultiplied space, so soft alpha edges keep their colour.
 - **Keep Size** off uses `PF_OutFlag_I_EXPAND_BUFFER` and grows the output buffer in `PF_Cmd_FRAME_SETUP`; After Effects cannot resize a layer, so this is the equivalent mechanism.
 - **Smart Render is off**: the effect always samples the whole frame, so Smart Render brings no speed benefit and its pre-render cache once mis-bound parameters on keyframed renders. 32-bit projects are processed at 16 bpc.
 - **Speed**: rotate-hard and whirlpool only need a radius-dependent angle, so they use a radius lookup table (0.25 px steps) instead of per-pixel trigonometry.

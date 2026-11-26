@@ -270,7 +270,10 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_POINT(n[P_CENTER], 50, 50, 0, D_CENTER);
     AEFX_CLR_STRUCT(def);
-    PF_ADD_FLOAT_SLIDERX(n[P_AMOUNT], 0, 1000, 0, 1000, 30, 0, 0, 1, D_AMOUNT);
+    /* AE drags a slider by ~1% of its slider range per pixel, so a 0..1000
+       slider moved 10 degrees at a time. The slider now spans 0..100 (one
+       degree per step); values up to 1000 can still be typed in. */
+    PF_ADD_FLOAT_SLIDERX(n[P_AMOUNT], 0, 1000, 0, 100, 30, 0, 0, 1, D_AMOUNT);
     AEFX_CLR_STRUCT(def);
     PF_ADD_FLOAT_SLIDERX(n[P_BASE], -100, 100, -100, 100, 0, 1, 0, 1, D_BASE);
     AEFX_CLR_STRUCT(def);

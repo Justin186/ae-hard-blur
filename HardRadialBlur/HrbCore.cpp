@@ -1,4 +1,4 @@
-/*******************************************************************/
+﻿/*******************************************************************/
 /*  HrbCore.cpp                                                    */
 /*                                                                 */
 /*  Shared engine for the T_RotBlur_Module ports (Tim's AviUtl      */
@@ -142,10 +142,13 @@ static double Profile(double x, double amp, double eg, double base, int pattern)
    AE hands effects straight (unpremultiplied) colour, so the samples are
    premultiplied here; interpolating straight colour would darken every soft
    edge. Divide the colour accumulators by acc[0] to get straight colour back.
-   Coordinates clamp to the frame edge, like the original module's workers. */
+   zeroOutside: taps outside the frame contribute nothing. That is what AviUtl
+   does once the area is expanded - the padding is transparent, so the border
+   shows the real stepped blur instead of a clamped edge smear. Without it the
+   coordinates clamp to the frame edge and the layer stays fully covered. */
 template <typename PIX>
 static inline void BilinearAcc(const char* srcBase, A_long srcRow, int W, int H, double sx, double sy,
-                               double acc[4])
+                               bool zeroOutside, double acc[4])
 {
     const double fx = sx - 0.5;
     const double fy = sy - 0.5;
@@ -168,10 +171,34 @@ static inline void BilinearAcc(const char* srcBase, A_long srcRow, int W, int H,
     const PIX& p01 = row1[cx0];
     const PIX& p11 = row1[cx1];
 
-    const double w00 = (1.0 - tx) * (1.0 - ty);
-    const double w10 = tx * (1.0 - ty);
-    const double w01 = (1.0 - tx) * ty;
-    const double w11 = tx * ty;
+    double w00 = (1.0 - tx) * (1.0 - ty);
+    double w10 = tx * (1.0 - ty);
+    double w01 = (1.0 - tx) * ty;
+    double w11 = tx * ty;
+
+    if (zeroOutside)
+    {
+        if (x0 < 0 || x0 >= W)
+        {
+            w00 = 0.0;
+            w01 = 0.0;
+        }
+        if (x0 + 1 < 0 || x0 + 1 >= W)
+        {
+            w10 = 0.0;
+            w11 = 0.0;
+        }
+        if (y0 < 0 || y0 >= H)
+        {
+            w00 = 0.0;
+            w10 = 0.0;
+        }
+        if (y0 + 1 < 0 || y0 + 1 >= H)
+        {
+            w01 = 0.0;
+            w11 = 0.0;
+        }
+    }
 
     acc[0] += p00.alpha * w00 + p10.alpha * w10 + p01.alpha * w01 + p11.alpha * w11;
     acc[1] += p00.red * p00.alpha * w00 + p10.red * p10.alpha * w10 + p01.red * p01.alpha * w01 +
@@ -204,6 +231,10 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
 
     const int outW = static_cast<int>(dstW->width);
     const int outH = static_cast<int>(dstW->height);
+
+    /* Expanded border: outside the picture is transparent padding, so the margin
+       shows the real stepped blur. Keep size: clamp, the layer stays covered. */
+    const bool zeroOutside = (outW > W || outH > H);
 
     /* Everything is normalized against the *actual* render resolution, so the
        look does not change between Full / Half / Third quality previews. */
@@ -310,7 +341,7 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                 /* Layer space -> input world space; samples clamp to the frame
                    edge, exactly like the original module's workers. */
                 BilinearAcc<PIX>(srcBase, srcRow, W, H, ca * dx + sa * dy + cx - srcOffX,
-                                 -sa * dx + ca * dy + cy - srcOffY, acc);
+                                 -sa * dx + ca * dy + cy - srcOffY, zeroOutside, acc);
                 break;
             }
             case HRB_E_RAD_HARD:
@@ -323,7 +354,7 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                                             info->base, info->pattern);
                 const double s = 1.0 - prof * info->amount;
 
-                BilinearAcc<PIX>(srcBase, srcRow, W, H, cx + dx * s - srcOffX, cy + dy * s - srcOffY, acc);
+                BilinearAcc<PIX>(srcBase, srcRow, W, H, cx + dx * s - srcOffX, cy + dy * s - srcOffY, zeroOutside, acc);
                 break;
             }
             case HRB_E_DIR_HARD:
@@ -336,7 +367,7 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                 const double p = prof * info->amount * pxScale;
 
                 BilinearAcc<PIX>(srcBase, srcRow, W, H, px + sinA * p - srcOffX, py + cosA * p - srcOffY,
-                                 acc);
+                                 zeroOutside, acc);
                 break;
             }
             case HRB_E_WHIRL:
@@ -352,17 +383,17 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                 const double sa = lutSin[li];
 
                 BilinearAcc<PIX>(srcBase, srcRow, W, H, cx + u * ca + v * sa - srcOffX,
-                                 cy - u * sa + v * ca - srcOffY, acc);
+                                 cy - u * sa + v * ca - srcOffY, zeroOutside, acc);
                 break;
             }
             case HRB_E_ROT_SMOOTH:
             case HRB_E_RAD_SMOOTH:
                 /* Handled by the multi pass cascade before this kernel runs. */
-                BilinearAcc<PIX>(srcBase, srcRow, W, H, px - srcOffX, py - srcOffY, acc);
+                BilinearAcc<PIX>(srcBase, srcRow, W, H, px - srcOffX, py - srcOffY, zeroOutside, acc);
                 break;
             default:
             {
-                BilinearAcc<PIX>(srcBase, srcRow, W, H, px - srcOffX, py - srcOffY, acc);
+                BilinearAcc<PIX>(srcBase, srcRow, W, H, px - srcOffX, py - srcOffY, zeroOutside, acc);
                 break;
             }
             }

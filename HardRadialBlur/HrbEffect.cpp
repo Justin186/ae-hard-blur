@@ -30,10 +30,12 @@ static inline double ClampD(double v, double lo, double hi)
     return v;
 }
 
-/* Label for the shared border-expand checkbox, per UI language. */
-static const char* ExpandLabel(PF_InData* in_data, PF_OutData* out_data)
+/* Label for the shared "keep layer size" checkbox, per UI language. Checked
+   (the default) keeps the layer size, like AviUtl's size-preserved mode;
+   unchecked lets the border grow so the blur can spill outside the layer. */
+static const char* KeepSizeLabel(PF_InData* in_data, PF_OutData* out_data)
 {
-    static const char* k[3] = {"Expand Border", "扩展边界", "境界拡張"};
+    static const char* k[3] = {"Keep Size", "保持大小", "サイズ保持"};
     return k[HrbGetUILang(in_data, out_data)];
 }
 
@@ -77,7 +79,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_FLOAT_SLIDERX(n[P_SEED], 0, 1000, 0, 1000, 1, 0, 0, 1, D_SEED);
 
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
+    PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
 
     out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
@@ -131,7 +133,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_FLOAT_SLIDERX(n[P_SEED], 0, 1000, 0, 1000, 1, 0, 0, 1, D_SEED);
 
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
+    PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
 
     out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
@@ -185,7 +187,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_FLOAT_SLIDERX(n[P_SEED], 0, 1000, 0, 1000, 1, 0, 0, 1, D_SEED);
 
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
+    PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
 
     out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
@@ -230,7 +232,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_POPUP(n[P_VARIATION], 2, 1, "0|1", D_VARIATION);
 
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
+    PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
 
     out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
@@ -286,7 +288,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_POPUP(n[P_KERNEL], 2, 1, kKernelChoices[HrbGetUILang(in_data, out_data)], D_KERNEL);
 
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
+    PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
 
     out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
@@ -347,7 +349,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_POPUP(n[P_KERNEL], 2, 1, kKernelChoices[HrbGetUILang(in_data, out_data)], D_KERNEL);
 
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
+    PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
 
     out_data->num_params = P_COUNT + 2;
     return PF_Err_NONE;
@@ -406,9 +408,8 @@ static PF_Err GlobalSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     return PF_Err_NONE;
 }
 
-/* PF_Cmd_FRAME_SETUP: grow the output buffer so content pushed outside the layer
-   stays visible, like AviUtl's area expansion. The margin scales with the blur
-   amount, so a zero amount keeps the layer size. */
+/* PF_Cmd_FRAME_SETUP: with "Keep Size" unchecked the output buffer grows so the
+   blur can spill outside the layer, like AviUtl with size preservation off. */
 static PF_Err FrameSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
 {
     out_data->width = in_data->width;
@@ -416,13 +417,13 @@ static PF_Err FrameSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* 
     out_data->origin.x = 0;
     out_data->origin.y = 0;
 
-    /* Shared "Expand Border" checkbox, appended after each effect's own params. */
-    PF_ParamDef expand;
-    AEFX_CLR_STRUCT(expand);
+    /* Shared "Keep Size" checkbox, appended after each effect's own params. */
+    PF_ParamDef keep;
+    AEFX_CLR_STRUCT(keep);
     if (PF_CHECKOUT_PARAM(in_data, P_COUNT + 1, in_data->current_time, in_data->time_step, in_data->time_scale,
-                          &expand) != PF_Err_NONE)
+                          &keep) != PF_Err_NONE)
         return PF_Err_NONE;
-    if (!expand.u.bd.value) /* unchecked: keep the layer size */
+    if (keep.u.bd.value) /* checked: the layer keeps its size */
         return PF_Err_NONE;
 
     PF_ParamDef amt;

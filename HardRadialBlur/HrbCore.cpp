@@ -16,6 +16,9 @@
 
 static const double kPi = 3.14159265358979323846;
 
+/* Resolution of the radial hard blur's angle table (0.09 degrees a step). */
+enum { kRadLutN = 4096 };
+
 /* ------------------------------------------------------------------ */
 /*  helpers                                                            */
 /* ------------------------------------------------------------------ */
@@ -341,6 +344,23 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
         }
     }
 
+    /* Radial hard blur: the zoom scale is a function of the polar angle only, so
+       one table covers the whole frame. */
+    float* lutScale = nullptr;
+    std::vector<float> lutScaleStore;
+    if (info->mode == HRB_E_RAD_HARD)
+    {
+        lutScaleStore.resize(kRadLutN);
+        for (int i = 0; i < kRadLutN; ++i)
+        {
+            const double polar = -kPi + 2.0 * kPi * (static_cast<double>(i) + 0.5) / kRadLutN;
+            const double prof = Profile((polar / kPi + 1.0) * info->bump, info->amp, info->eg, info->base,
+                                        info->pattern);
+            lutScaleStore[static_cast<size_t>(i)] = static_cast<float>(1.0 - prof * info->amount);
+        }
+        lutScale = lutScaleStore.data();
+    }
+
     for (int y = 0; y < outH; ++y)
     {
         PIX* dRow = reinterpret_cast<PIX*>(dstBase + static_cast<A_long>(y) * dstRow);
@@ -377,9 +397,12 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                 const double dy = py - cy;
                 const double polar = std::atan2(dy, dx);
 
-                const double prof = Profile((polar / kPi + 1.0) * info->bump, info->amp, info->eg,
-                                            info->base, info->pattern);
-                const double s = 1.0 - prof * info->amount;
+                /* The scale only depends on the polar angle, so the profile is
+                   looked up instead of evaluated per pixel (Profile does a floor,
+                   a seeded rand and several branches). */
+                int li = static_cast<int>((polar + kPi) * (kRadLutN / (2.0 * kPi)));
+                li = ClampI(li, 0, kRadLutN - 1);
+                const double s = lutScale[li];
 
                 BilinearAcc<PIX>(srcBase, srcRow, W, H, cx + dx * s - srcOffX, cy + dy * s - srcOffY, border, acc);
                 break;

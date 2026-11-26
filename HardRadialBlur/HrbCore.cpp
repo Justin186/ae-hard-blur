@@ -234,9 +234,10 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
         (info->srcRectW > 0) ? (static_cast<double>(W) / info->srcRectW)
                              : ((in_data->width > 0) ? (static_cast<double>(W) / in_data->width) : 1.0);
 
-    /* Output world origin and input world origin, converted to world space. */
-    const double dxOff = static_cast<double>(info->dstOffX) * rectScale;
-    const double dyOff = static_cast<double>(info->dstOffY) * rectScale;
+    /* The output origin AE reports is already in world pixels, so it must not be
+       scaled by the rect/world ratio again. */
+    const double dxOff = static_cast<double>(info->dstOffX);
+    const double dyOff = static_cast<double>(info->dstOffY);
     const double srcOffX = static_cast<double>(info->srcOffX) * rectScale;
     const double srcOffY = static_cast<double>(info->srcOffY) * rectScale;
 
@@ -402,47 +403,107 @@ template <> inline double ChanScale<A_u_char>() { return 255.0; }
 template <> inline double ChanScale<A_u_short>() { return 32768.0; }
 template <> inline double ChanScale<PF_FpShort>() { return 1.0; }
 
-/* Bilinear tap into an interleaved r,g,b,a float plane buffer. Samples that fall
-   outside the frame clamp to the edge, exactly like the original module's
-   workers - returning transparency there left black wedges wherever the blur
-   pulled from outside the layer. */
-static inline void SamplePlane(const float* buf, int W, int H, double sx, double sy, float out[4])
+/* Bilinear tap into a premultiplied plane. The plane covers the whole output and
+   the layer sits at (offXi, offYi) inside it, so `sx`/`sy` are layer
+   coordinates and the plane index is the layer index plus that offset.
+   clampToLayer: taps that leave the layer clamp to its edge - used for pixels
+   inside the layer, so the frame keeps its colour instead of turning black.
+   Otherwise those taps contribute nothing, which leaves the expanded margin
+   showing the real swept shape instead of smeared edge streaks. */
+static inline void SamplePlaneAt(const float* buf, int planeW, int planeH, int layerW, int layerH, int offXi,
+                                 int offYi, double sx, double sy, bool clampToLayer, float out[4])
 {
-    const double fx = sx - 0.5;
-    const double fy = sy - 0.5;
+    const double fx = sx - 0.5 + offXi;
+    const double fy = sy - 0.5 + offYi;
 
     const int x0 = static_cast<int>(std::floor(fx));
     const int y0 = static_cast<int>(std::floor(fy));
     const double tx = fx - x0;
     const double ty = fy - y0;
 
-    const int cx0 = ClampI(x0, 0, W - 1);
-    const int cx1 = ClampI(x0 + 1, 0, W - 1);
-    const int cy0 = ClampI(y0, 0, H - 1);
-    const int cy1 = ClampI(y0 + 1, 0, H - 1);
+    const int lx0 = x0 - offXi;
+    const int ly0 = y0 - offYi;
+    const int lx1 = lx0 + 1;
+    const int ly1 = ly0 + 1;
 
-    const float* p00 = buf + (static_cast<size_t>(cy0) * W + cx0) * 4;
-    const float* p10 = buf + (static_cast<size_t>(cy0) * W + cx1) * 4;
-    const float* p01 = buf + (static_cast<size_t>(cy1) * W + cx0) * 4;
-    const float* p11 = buf + (static_cast<size_t>(cy1) * W + cx1) * 4;
+    double w00 = (1.0 - tx) * (1.0 - ty);
+    double w10 = tx * (1.0 - ty);
+    double w01 = (1.0 - tx) * ty;
+    double w11 = tx * ty;
 
-    const double w00 = (1.0 - tx) * (1.0 - ty);
-    const double w10 = tx * (1.0 - ty);
-    const double w01 = (1.0 - tx) * ty;
-    const double w11 = tx * ty;
+    int ax0, ax1, ay0, ay1;
+    if (clampToLayer)
+    {
+        ax0 = ClampI(lx0, 0, layerW - 1) + offXi;
+        ax1 = ClampI(lx1, 0, layerW - 1) + offXi;
+        ay0 = ClampI(ly0, 0, layerH - 1) + offYi;
+        ay1 = ClampI(ly1, 0, layerH - 1) + offYi;
+    }
+    else
+    {
+        if (lx0 < 0 || lx0 >= layerW)
+        {
+            w00 = 0.0;
+            w01 = 0.0;
+        }
+        if (lx1 < 0 || lx1 >= layerW)
+        {
+            w10 = 0.0;
+            w11 = 0.0;
+        }
+        if (ly0 < 0 || ly0 >= layerH)
+        {
+            w00 = 0.0;
+            w10 = 0.0;
+        }
+        if (ly1 < 0 || ly1 >= layerH)
+        {
+            w01 = 0.0;
+            w11 = 0.0;
+        }
+        ax0 = x0;
+        ax1 = x0 + 1;
+        ay0 = y0;
+        ay1 = y0 + 1;
+    }
+
+    const int bx0 = ClampI(ax0, 0, planeW - 1);
+    const int bx1 = ClampI(ax1, 0, planeW - 1);
+    const int by0 = ClampI(ay0, 0, planeH - 1);
+    const int by1 = ClampI(ay1, 0, planeH - 1);
+
+    const float* p00 = buf + (static_cast<size_t>(by0) * planeW + bx0) * 4;
+    const float* p10 = buf + (static_cast<size_t>(by0) * planeW + bx1) * 4;
+    const float* p01 = buf + (static_cast<size_t>(by1) * planeW + bx0) * 4;
+    const float* p11 = buf + (static_cast<size_t>(by1) * planeW + bx1) * 4;
 
     for (int c = 0; c < 4; ++c)
         out[c] = static_cast<float>(p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11);
 }
 
-/* Nearest tap, as the original's fast worker (RotBlur_L) reads it: floor to a
-   pixel, clamped to the frame edge. */
-static inline void SampleNearestPlane(const float* buf, int W, int H, double sx, double sy, float out[4])
+/* Nearest tap, as the original's fast worker (RotBlur_L) reads it. */
+static inline void SampleNearestPlaneAt(const float* buf, int planeW, int planeH, int layerW, int layerH,
+                                        int offXi, int offYi, double sx, double sy, bool clampToLayer,
+                                        float out[4])
 {
-    const int x = ClampI(static_cast<int>(std::floor(sx)), 0, W - 1);
-    const int y = ClampI(static_cast<int>(std::floor(sy)), 0, H - 1);
+    int lx = static_cast<int>(std::floor(sx));
+    int ly = static_cast<int>(std::floor(sy));
 
-    const float* p = buf + (static_cast<size_t>(y) * W + x) * 4;
+    if (clampToLayer)
+    {
+        lx = ClampI(lx, 0, layerW - 1);
+        ly = ClampI(ly, 0, layerH - 1);
+    }
+    else if (lx < 0 || lx >= layerW || ly < 0 || ly >= layerH)
+    {
+        out[0] = out[1] = out[2] = out[3] = 0.0f;
+        return;
+    }
+
+    const int px = ClampI(lx + offXi, 0, planeW - 1);
+    const int py = ClampI(ly + offYi, 0, planeH - 1);
+    const float* p = buf + (static_cast<size_t>(py) * planeW + px) * 4;
+
     out[0] = p[0];
     out[1] = p[1];
     out[2] = p[2];
@@ -483,8 +544,8 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
     const double rectScale =
         (info->srcRectW > 0) ? (static_cast<double>(W) / info->srcRectW)
                              : ((in_data->width > 0) ? (static_cast<double>(W) / in_data->width) : 1.0);
-    const double dxOff = static_cast<double>(info->dstOffX) * rectScale;
-    const double dyOff = static_cast<double>(info->dstOffY) * rectScale;
+    const double dxOff = static_cast<double>(info->dstOffX);
+    const double dyOff = static_cast<double>(info->dstOffY);
     const double srcOffX = static_cast<double>(info->srcOffX) * rectScale;
     const double srcOffY = static_cast<double>(info->srcOffY) * rectScale;
 
@@ -500,14 +561,20 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
     const double span = rotate ? std::fabs(info->amountRad) : std::fabs(info->amount) / 100.0;
     const double midFactor = rotate ? info->base : -info->base;
 
-    const size_t count = static_cast<size_t>(W) * static_cast<size_t>(H);
+    /* The planes cover the whole output, with the layer placed at (offX, offY);
+       everything outside the layer starts transparent. Working in output space is
+       what lets the margin opened by "Expand Border" hold real blur content. */
+    const int offXi = static_cast<int>(std::lround(-dxOff));
+    const int offYi = static_cast<int>(std::lround(-dyOff));
 
-    std::vector<float> bufA(count * 4), bufB(count * 4);
+    const size_t count = static_cast<size_t>(outW) * static_cast<size_t>(outH);
+
+    std::vector<float> bufA(count * 4, 0.0f), bufB(count * 4, 0.0f);
 
     for (int y = 0; y < H; ++y)
     {
         const PIX* row = reinterpret_cast<const PIX*>(srcBase + static_cast<A_long>(y) * srcRow);
-        float* dst = bufA.data() + static_cast<size_t>(y) * W * 4;
+        float* dst = bufA.data() + (static_cast<size_t>(y + offYi) * outW + offXi) * 4;
         for (int x = 0; x < W; ++x)
         {
             /* Planes hold premultiplied colour: AE gives straight colour, but
@@ -553,16 +620,17 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
             const double s1 = rotate ? 1.0 : (1.0 + a1);
             const double s2 = rotate ? 1.0 : (1.0 + a2);
 
-            for (int y = 0; y < H; ++y)
+            for (int y = 0; y < outH; ++y)
             {
-                /* The planes live in layer space, so no output origin offset here;
-                   dxOff/dyOff only apply when mapping the result to the output. */
-                const double py = static_cast<double>(y) + 0.5;
-                float* orow = nxt + static_cast<size_t>(y) * W * 4;
+                /* px/py are layer coordinates; the plane is indexed by adding the
+                   layer origin offset back. */
+                const double py = static_cast<double>(y - offYi) + 0.5;
+                float* orow = nxt + static_cast<size_t>(y) * outW * 4;
 
-                for (int x = 0; x < W; ++x)
+                for (int x = 0; x < outW; ++x)
                 {
-                    const double px = static_cast<double>(x) + 0.5;
+                    const double px = static_cast<double>(x - offXi) + 0.5;
+                    const bool inside = (x - offXi >= 0 && x - offXi < W && y - offYi >= 0 && y - offYi < H);
                     const double u = px - cx;
                     const double v = py - cy;
 
@@ -585,13 +653,15 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
                     float p1[4], p2[4];
                     if (precise)
                     {
-                        SamplePlane(cur, W, H, x1 - srcOffX, y1 - srcOffY, p1);
-                        SamplePlane(cur, W, H, x2 - srcOffX, y2 - srcOffY, p2);
+                        SamplePlaneAt(cur, outW, outH, W, H, offXi, offYi, x1 - srcOffX, y1 - srcOffY, inside, p1);
+                        SamplePlaneAt(cur, outW, outH, W, H, offXi, offYi, x2 - srcOffX, y2 - srcOffY, inside, p2);
                     }
                     else
                     {
-                        SampleNearestPlane(cur, W, H, x1 - srcOffX, y1 - srcOffY, p1);
-                        SampleNearestPlane(cur, W, H, x2 - srcOffX, y2 - srcOffY, p2);
+                        SampleNearestPlaneAt(cur, outW, outH, W, H, offXi, offYi, x1 - srcOffX, y1 - srcOffY,
+                                             inside, p1);
+                        SampleNearestPlaneAt(cur, outW, outH, W, H, offXi, offYi, x2 - srcOffX, y2 - srcOffY,
+                                             inside, p2);
                     }
 
                     /* Planes are premultiplied, so a plain average is correct:
@@ -609,27 +679,20 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
             nxt = tmp;
         }
 
-        /* Write the result out. The frame is sampled at every output pixel - not
-           copied one to one - so the margin opened by "Expand Border" picks up
-           the clamped edge content, which is exactly what the border expansion
-           is for. */
+        /* The plane already sits in output space: a straight copy, unpremultiplied. */
         for (int y = 0; y < outH; ++y)
         {
             PIX* row = reinterpret_cast<PIX*>(dstBase + static_cast<A_long>(y) * dstRow);
-            const double sy = static_cast<double>(y) + dyOff + 0.5;
+            const float* src = cur + static_cast<size_t>(y) * outW * 4;
 
             for (int x = 0; x < outW; ++x)
             {
-                float p[4];
-                SamplePlane(cur, W, H, static_cast<double>(x) + dxOff + 0.5, sy, p);
-
-                /* Unpremultiply back to the straight colour AE expects. */
-                const float a = p[3];
+                const float a = src[x * 4 + 3];
                 const float inv = (a > 0.0f) ? (1.0f / a) : 0.0f;
                 row[x].alpha = StoreChan<CH>(a * sc);
-                row[x].red = StoreChan<CH>(p[0] * inv * sc);
-                row[x].green = StoreChan<CH>(p[1] * inv * sc);
-                row[x].blue = StoreChan<CH>(p[2] * inv * sc);
+                row[x].red = StoreChan<CH>(src[x * 4 + 0] * inv * sc);
+                row[x].green = StoreChan<CH>(src[x * 4 + 1] * inv * sc);
+                row[x].blue = StoreChan<CH>(src[x * 4 + 2] * inv * sc);
             }
         }
     }
@@ -638,20 +701,16 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
         for (int y = 0; y < outH; ++y)
         {
             PIX* row = reinterpret_cast<PIX*>(dstBase + static_cast<A_long>(y) * dstRow);
-            const double sy = static_cast<double>(y) + dyOff + 0.5;
+            const float* src = bufA.data() + static_cast<size_t>(y) * outW * 4;
 
             for (int x = 0; x < outW; ++x)
             {
-                float p[4];
-                SamplePlane(bufA.data(), W, H, static_cast<double>(x) + dxOff + 0.5, sy, p);
-
-                /* Unpremultiply back to the straight colour AE expects. */
-                const float a = p[3];
+                const float a = src[x * 4 + 3];
                 const float inv = (a > 0.0f) ? (1.0f / a) : 0.0f;
                 row[x].alpha = StoreChan<CH>(a * sc);
-                row[x].red = StoreChan<CH>(p[0] * inv * sc);
-                row[x].green = StoreChan<CH>(p[1] * inv * sc);
-                row[x].blue = StoreChan<CH>(p[2] * inv * sc);
+                row[x].red = StoreChan<CH>(src[x * 4 + 0] * inv * sc);
+                row[x].green = StoreChan<CH>(src[x * 4 + 1] * inv * sc);
+                row[x].blue = StoreChan<CH>(src[x * 4 + 2] * inv * sc);
             }
         }
     }

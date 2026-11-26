@@ -448,6 +448,21 @@ static PF_Err FrameSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* 
     if (e > 2048)
         e = 2048;
 
+    /* The smooth blurs hold two RGBA float planes of the whole output, so cap the
+       border to keep the buffer inside a sane memory budget (8 megapixels). */
+    {
+        const double w = static_cast<double>(in_data->width);
+        const double h = static_cast<double>(in_data->height);
+        const double areaLimit = 8.0e6;
+        const double a = (w + h) * (w + h) + 4.0 * (areaLimit - w * h);
+        if (a > 0.0)
+        {
+            const int eMax = static_cast<int>((std::sqrt(a) - (w + h)) * 0.25);
+            if (e > eMax)
+                e = eMax < 1 ? 1 : eMax;
+        }
+    }
+
     out_data->width = in_data->width + 2 * e;
     out_data->height = in_data->height + 2 * e;
     out_data->origin.x = e;

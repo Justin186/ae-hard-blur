@@ -141,32 +141,23 @@ static double Profile(double x, double amp, double eg, double base, int pattern)
    AE hands effects straight (unpremultiplied) colour, so the samples are
    premultiplied here; interpolating straight colour would darken every soft
    edge. Divide the colour accumulators by acc[0] to get straight colour back.
-   zeroOutside: taps outside the frame contribute nothing (the original module
-   writes 0 there). Otherwise the coordinates are clamped to the edge. */
+   Coordinates clamp to the frame edge, like the original module's workers. */
 template <typename PIX>
 static inline void BilinearAcc(const char* srcBase, A_long srcRow, int W, int H, double sx, double sy,
-                               double acc[4], bool zeroOutside)
+                               double acc[4])
 {
     const double fx = sx - 0.5;
     const double fy = sy - 0.5;
 
-    int x0 = static_cast<int>(std::floor(fx));
-    int y0 = static_cast<int>(std::floor(fy));
+    const int x0 = static_cast<int>(std::floor(fx));
+    const int y0 = static_cast<int>(std::floor(fy));
     const double tx = fx - x0;
     const double ty = fy - y0;
 
-    int x1 = x0 + 1;
-    int y1 = y0 + 1;
-
-    const bool in00 = (x0 >= 0 && x0 < W && y0 >= 0 && y0 < H);
-    const bool in10 = (x1 >= 0 && x1 < W && y0 >= 0 && y0 < H);
-    const bool in01 = (x0 >= 0 && x0 < W && y1 >= 0 && y1 < H);
-    const bool in11 = (x1 >= 0 && x1 < W && y1 >= 0 && y1 < H);
-
     const int cx0 = ClampI(x0, 0, W - 1);
-    const int cx1 = ClampI(x1, 0, W - 1);
+    const int cx1 = ClampI(x0 + 1, 0, W - 1);
     const int cy0 = ClampI(y0, 0, H - 1);
-    const int cy1 = ClampI(y1, 0, H - 1);
+    const int cy1 = ClampI(y0 + 1, 0, H - 1);
 
     const PIX* row0 = reinterpret_cast<const PIX*>(srcBase + static_cast<A_long>(cy0) * srcRow);
     const PIX* row1 = reinterpret_cast<const PIX*>(srcBase + static_cast<A_long>(cy1) * srcRow);
@@ -176,22 +167,10 @@ static inline void BilinearAcc(const char* srcBase, A_long srcRow, int W, int H,
     const PIX& p01 = row1[cx0];
     const PIX& p11 = row1[cx1];
 
-    double w00 = (1.0 - tx) * (1.0 - ty);
-    double w10 = tx * (1.0 - ty);
-    double w01 = (1.0 - tx) * ty;
-    double w11 = tx * ty;
-
-    if (zeroOutside)
-    {
-        if (!in00)
-            w00 = 0.0;
-        if (!in10)
-            w10 = 0.0;
-        if (!in01)
-            w01 = 0.0;
-        if (!in11)
-            w11 = 0.0;
-    }
+    const double w00 = (1.0 - tx) * (1.0 - ty);
+    const double w10 = tx * (1.0 - ty);
+    const double w01 = (1.0 - tx) * ty;
+    const double w11 = tx * ty;
 
     acc[0] += p00.alpha * w00 + p10.alpha * w10 + p01.alpha * w01 + p11.alpha * w11;
     acc[1] += p00.red * p00.alpha * w00 + p10.red * p10.alpha * w10 + p01.red * p01.alpha * w01 +
@@ -326,10 +305,10 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                 const double ca = lutCos[li];
                 const double sa = lutSin[li];
 
-                /* Layer space -> input world space. Outside the frame counts as
-                   transparent, exactly like the original module (it writes 0). */
+                /* Layer space -> input world space; samples clamp to the frame
+                   edge, exactly like the original module's workers. */
                 BilinearAcc<PIX>(srcBase, srcRow, W, H, ca * dx + sa * dy + cx - srcOffX,
-                                 -sa * dx + ca * dy + cy - srcOffY, acc, true);
+                                 -sa * dx + ca * dy + cy - srcOffY, acc);
                 break;
             }
             case HRB_E_RAD_HARD:
@@ -342,8 +321,7 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                                             info->base, info->pattern);
                 const double s = 1.0 - prof * info->amount;
 
-                BilinearAcc<PIX>(srcBase, srcRow, W, H, cx + dx * s - srcOffX, cy + dy * s - srcOffY, acc,
-                                 true);
+                BilinearAcc<PIX>(srcBase, srcRow, W, H, cx + dx * s - srcOffX, cy + dy * s - srcOffY, acc);
                 break;
             }
             case HRB_E_DIR_HARD:
@@ -356,7 +334,7 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                 const double p = prof * info->amount * pxScale;
 
                 BilinearAcc<PIX>(srcBase, srcRow, W, H, px + sinA * p - srcOffX, py + cosA * p - srcOffY,
-                                 acc, true);
+                                 acc);
                 break;
             }
             case HRB_E_WHIRL:
@@ -372,17 +350,17 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                 const double sa = lutSin[li];
 
                 BilinearAcc<PIX>(srcBase, srcRow, W, H, cx + u * ca + v * sa - srcOffX,
-                                 cy - u * sa + v * ca - srcOffY, acc, true);
+                                 cy - u * sa + v * ca - srcOffY, acc);
                 break;
             }
             case HRB_E_ROT_SMOOTH:
             case HRB_E_RAD_SMOOTH:
                 /* Handled by the multi pass cascade before this kernel runs. */
-                BilinearAcc<PIX>(srcBase, srcRow, W, H, px - srcOffX, py - srcOffY, acc, false);
+                BilinearAcc<PIX>(srcBase, srcRow, W, H, px - srcOffX, py - srcOffY, acc);
                 break;
             default:
             {
-                BilinearAcc<PIX>(srcBase, srcRow, W, H, px - srcOffX, py - srcOffY, acc, false);
+                BilinearAcc<PIX>(srcBase, srcRow, W, H, px - srcOffX, py - srcOffY, acc);
                 break;
             }
             }
@@ -424,67 +402,45 @@ template <> inline double ChanScale<A_u_char>() { return 255.0; }
 template <> inline double ChanScale<A_u_short>() { return 32768.0; }
 template <> inline double ChanScale<PF_FpShort>() { return 1.0; }
 
-/* Bilinear tap into an interleaved r,g,b,a float plane buffer. Taps outside the
-   frame contribute nothing (transparent), matching the hard blurs and the net
-   result of AviUtl's area expansion. */
+/* Bilinear tap into an interleaved r,g,b,a float plane buffer. Samples that fall
+   outside the frame clamp to the edge, exactly like the original module's
+   workers - returning transparency there left black wedges wherever the blur
+   pulled from outside the layer. */
 static inline void SamplePlane(const float* buf, int W, int H, double sx, double sy, float out[4])
 {
     const double fx = sx - 0.5;
     const double fy = sy - 0.5;
 
-    int x0 = static_cast<int>(std::floor(fx));
-    int y0 = static_cast<int>(std::floor(fy));
+    const int x0 = static_cast<int>(std::floor(fx));
+    const int y0 = static_cast<int>(std::floor(fy));
     const double tx = fx - x0;
     const double ty = fy - y0;
 
-    int x1 = x0 + 1;
-    int y1 = y0 + 1;
-
-    const bool in00 = (x0 >= 0 && x0 < W && y0 >= 0 && y0 < H);
-    const bool in10 = (x1 >= 0 && x1 < W && y0 >= 0 && y0 < H);
-    const bool in01 = (x0 >= 0 && x0 < W && y1 >= 0 && y1 < H);
-    const bool in11 = (x1 >= 0 && x1 < W && y1 >= 0 && y1 < H);
-
     const int cx0 = ClampI(x0, 0, W - 1);
-    const int cx1 = ClampI(x1, 0, W - 1);
+    const int cx1 = ClampI(x0 + 1, 0, W - 1);
     const int cy0 = ClampI(y0, 0, H - 1);
-    const int cy1 = ClampI(y1, 0, H - 1);
+    const int cy1 = ClampI(y0 + 1, 0, H - 1);
 
     const float* p00 = buf + (static_cast<size_t>(cy0) * W + cx0) * 4;
     const float* p10 = buf + (static_cast<size_t>(cy0) * W + cx1) * 4;
     const float* p01 = buf + (static_cast<size_t>(cy1) * W + cx0) * 4;
     const float* p11 = buf + (static_cast<size_t>(cy1) * W + cx1) * 4;
 
-    double w00 = (1.0 - tx) * (1.0 - ty);
-    double w10 = tx * (1.0 - ty);
-    double w01 = (1.0 - tx) * ty;
-    double w11 = tx * ty;
-
-    if (!in00)
-        w00 = 0.0;
-    if (!in10)
-        w10 = 0.0;
-    if (!in01)
-        w01 = 0.0;
-    if (!in11)
-        w11 = 0.0;
+    const double w00 = (1.0 - tx) * (1.0 - ty);
+    const double w10 = tx * (1.0 - ty);
+    const double w01 = (1.0 - tx) * ty;
+    const double w11 = tx * ty;
 
     for (int c = 0; c < 4; ++c)
         out[c] = static_cast<float>(p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11);
 }
 
 /* Nearest tap, as the original's fast worker (RotBlur_L) reads it: floor to a
-   pixel, and a tap outside the frame contributes nothing. */
+   pixel, clamped to the frame edge. */
 static inline void SampleNearestPlane(const float* buf, int W, int H, double sx, double sy, float out[4])
 {
-    const int x = static_cast<int>(std::floor(sx));
-    const int y = static_cast<int>(std::floor(sy));
-
-    if (x < 0 || x >= W || y < 0 || y >= H)
-    {
-        out[0] = out[1] = out[2] = out[3] = 0.0f;
-        return;
-    }
+    const int x = ClampI(static_cast<int>(std::floor(sx)), 0, W - 1);
+    const int y = ClampI(static_cast<int>(std::floor(sy)), 0, H - 1);
 
     const float* p = buf + (static_cast<size_t>(y) * W + x) * 4;
     out[0] = p[0];

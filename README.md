@@ -35,7 +35,7 @@ Each effect ships as its own `.aex` and appears under the **Hard Blur** category
 
 ## Behaviour
 
-- **Out-of-frame sampling** is transparent, and colours are blended weighted by alpha: edges fade out in their original colour, with no dark fringe and no edge streaks.
+- **Out-of-frame samples** clamp to the layer edge, exactly like the original module, so a blurred frame keeps its edge colour instead of fading to black. Colours are blended in premultiplied space, so soft alpha edges keep their colour.
 - **Expand Border** uses `PF_OutFlag_I_EXPAND_BUFFER` and grows the output buffer in `PF_Cmd_FRAME_SETUP`. After Effects cannot resize a layer, so this is the equivalent mechanism; when unchecked the layer keeps its original size.
 - **Smart Render is off**: the effect always samples the whole frame, so Smart Render brings no speed benefit and its pre-render cache once mis-bound parameters on keyframed renders. 32-bit projects are processed at 16 bpc.
 - **Speed**: rotate-hard and whirlpool only need a radius-dependent angle, so they use a radius lookup table (0.25 px steps) instead of per-pixel trigonometry.

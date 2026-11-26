@@ -17,8 +17,8 @@ Each effect ships as its own `.aex` and appears under the **Hard Blur** category
 | **Radial Hard Blur** | Stepped push/pull, banded by polar angle | Center, Blur Amount, Bump, Random Width, Roundness, Base, Pattern |
 | **Directional Hard Blur** | Stepped displacement along a direction | Blur Amount, Bump Size, Angle, Random Width, Roundness, Base, Pattern |
 | **Whirlpool Blur** | Swirl whose strength follows the radius | Center, Swirl Amount (deg), Variation |
-| **Rotate Blur** | Smooth rotation blur (multi pass accumulation) | Center, Blur Amount (deg), Base Position, Downsample, Quality |
-| **Radial Blur** | Smooth zoom blur (multi pass accumulation) | Center, Blur Amount, Base Position |
+| **Rotate Blur** | Smooth rotation blur | Center, Blur Amount (deg), Base Position, Downsample, Quality, Algorithm |
+| **Radial Blur** | Smooth zoom blur | Center, Blur Amount, Base Position, Algorithm |
 
 ### Parameters
 
@@ -29,6 +29,7 @@ Each effect ships as its own `.aex` and appears under the **Hard Blur** category
 - **Base / Base Position** – shifts the whole blur range to one side.
 - **Downsample** (Rotate Blur only) – 0 = highest sample density. Each step halves the number of accumulation passes: higher values render faster, with a slightly coarser result.
 - **Quality** (Rotate Blur only) – High (default) samples with bilinear interpolation, matching AviUtl's high precision mode; Low uses nearest sampling, which is faster but snaps the bands to whole pixels.
+- **Algorithm** (Rotate Blur / Radial Blur) – Multi pass (default) is the AviUtl style cascade; Single pass samples the arc once per pixel, which is several times faster and slightly softer.
 - **Pattern** – random seed. Same value = reproducible; 0 = one seed per frame.
 - **Variation** (whirlpool only) – 0 = angle ∝ (r/R)², 1 = angle ∝ r/R.
 - **Expand Border** (checkbox, off by default) – grows the output canvas by the blur amount so content pushed outside the layer stays visible.

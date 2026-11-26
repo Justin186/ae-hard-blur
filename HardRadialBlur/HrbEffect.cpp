@@ -251,16 +251,17 @@ static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
 #define PLUGIN_MATCH "HRB RotateBlur"
 #define PLUGIN_DESC "\nSmooth rotation blur.\rPort of AviUtl RotBlur (T_RotBlur_Module)."
 
-enum { P_CENTER = 0, P_AMOUNT, P_BASE, P_QUALITY, P_HQ, P_COUNT };
-enum { D_CENTER = 1, D_AMOUNT, D_BASE, D_QUALITY = 4, D_HQ = 5 };
+enum { P_CENTER = 0, P_AMOUNT, P_BASE, P_QUALITY, P_HQ, P_KERNEL, P_COUNT };
+enum { D_CENTER = 1, D_AMOUNT, D_BASE, D_QUALITY = 4, D_HQ = 5, D_KERNEL = 6 };
 
 static const char* kNames[3][P_COUNT] = {
-    {"Center", "Blur Amount (deg)", "Base Position", "Downsample", "Quality"},
-    {"中心", "模糊量（度）", "基准位置", "降采样", "质量"},
-    {"中心", "ブラー量（度）", "基準位置", "解像度ダウン", "品質"},
+    {"Center", "Blur Amount (deg)", "Base Position", "Downsample", "Quality", "Algorithm"},
+    {"中心", "模糊量（度）", "基准位置", "降采样", "质量", "算法"},
+    {"中心", "ブラー量（度）", "基準位置", "解像度ダウン", "品質", "アルゴリズム"},
 };
 
 static const char* kQualityChoices[3] = {"High|Low", "高|低", "高|低"};
+static const char* kKernelChoices[3] = {"Multi pass|Single pass", "多趟累积|单趟采样", "多段累積|1パス"};
 
 static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
 {
@@ -281,6 +282,8 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_FLOAT_SLIDERX(n[P_QUALITY], 0, 4, 0, 4, 0, 0, 0, 1, D_QUALITY);
     AEFX_CLR_STRUCT(def);
     PF_ADD_POPUP(n[P_HQ], 2, 1, kQualityChoices[HrbGetUILang(in_data, out_data)], D_HQ);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POPUP(n[P_KERNEL], 2, 1, kKernelChoices[HrbGetUILang(in_data, out_data)], D_KERNEL);
 
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
@@ -307,6 +310,9 @@ static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
     /* High = bilinear taps (the original's high precision worker, its default);
        Low = nearest taps, the faster AviUtl variant. */
     info->precise = (v[P_HQ]->u.pd.value == 1) ? 1 : 0;
+
+    /* Multi pass = AviUtl's cascade; single pass = one arc sampling sweep. */
+    info->kernel = (v[P_KERNEL]->u.pd.value == 2) ? 1 : 0;
 }
 
 #elif HRB_EFFECT == HRB_E_RAD_SMOOTH
@@ -315,14 +321,16 @@ static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
 #define PLUGIN_MATCH "HRB RadialBlur"
 #define PLUGIN_DESC "\nSmooth zoom blur.\rPort of AviUtl RadBlur (T_RotBlur_Module)."
 
-enum { P_CENTER = 0, P_AMOUNT, P_BASE, P_COUNT };
-enum { D_CENTER = 1, D_AMOUNT, D_BASE };
+enum { P_CENTER = 0, P_AMOUNT, P_BASE, P_KERNEL, P_COUNT };
+enum { D_CENTER = 1, D_AMOUNT, D_BASE, D_KERNEL = 4 };
 
 static const char* kNames[3][P_COUNT] = {
-    {"Center", "Blur Amount", "Base Position"},
-    {"中心", "模糊量", "基准位置"},
-    {"中心", "ブラー量", "基準位置"},
+    {"Center", "Blur Amount", "Base Position", "Algorithm"},
+    {"中心", "模糊量", "基准位置", "算法"},
+    {"中心", "ブラー量", "基準位置", "アルゴリズム"},
 };
+
+static const char* kKernelChoices[3] = {"Multi pass|Single pass", "多趟累积|单趟采样", "多段累積|1パス"};
 
 static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
 {
@@ -335,6 +343,8 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_FLOAT_SLIDERX(n[P_AMOUNT], 0, 1000, 0, 1000, 20, 1, 0, 1, D_AMOUNT);
     AEFX_CLR_STRUCT(def);
     PF_ADD_FLOAT_SLIDERX(n[P_BASE], -100, 100, -100, 100, 0, 1, 0, 1, D_BASE);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POPUP(n[P_KERNEL], 2, 1, kKernelChoices[HrbGetUILang(in_data, out_data)], D_KERNEL);
 
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(ExpandLabel(in_data, out_data), FALSE, 0, HRB_DISK_EXPAND);
@@ -352,6 +362,7 @@ static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
     info->base = ClampD(static_cast<double>(v[P_BASE]->u.fs_d.value), -100.0, 100.0) / 100.0;
     info->quality = 0;
     info->precise = 1;
+    info->kernel = (v[P_KERNEL]->u.pd.value == 2) ? 1 : 0;
 }
 
 #else

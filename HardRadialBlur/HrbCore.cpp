@@ -696,6 +696,218 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
 }
 
 /* ------------------------------------------------------------------ */
+/*  single pass arc sampling (alternative kernel)                      */
+/*                                                                     */
+/*  One read + one write over the frame instead of the cascade's many   */
+/*  passes: each output pixel averages N taps spread along its own arc, */
+/*  with a per pixel phase offset so the seams turn into noise instead  */
+/*  of bands. This is the shape of algorithm AE's own Radial Blur uses  */
+/*  (random seed + antialiasing quality), and it is memory bound rather */
+/*  than pass bound, which is why it is faster.                         */
+/* ------------------------------------------------------------------ */
+
+/* Bilinear tap, returned premultiplied. Inside the frame the four taps always
+   sum to one; outside (expanded border) the outside taps simply drop out, so the
+   accumulated alpha carries the real coverage. Returns false when the whole tap
+   fell outside. */
+template <typename PIX>
+static inline bool SampleSrcPremul(const char* srcBase, A_long srcRow, int W, int H, double sx, double sy,
+                                   bool clampMode, double sc, double out[4])
+{
+    const double fx = sx - 0.5;
+    const double fy = sy - 0.5;
+
+    const int x0 = static_cast<int>(std::floor(fx));
+    const int y0 = static_cast<int>(std::floor(fy));
+    const double tx = fx - x0;
+    const double ty = fy - y0;
+
+    const int lx1 = x0 + 1;
+    const int ly1 = y0 + 1;
+
+    double w00 = (1.0 - tx) * (1.0 - ty);
+    double w10 = tx * (1.0 - ty);
+    double w01 = (1.0 - tx) * ty;
+    double w11 = tx * ty;
+
+    if (!clampMode)
+    {
+        if (x0 < 0 || x0 >= W)
+        {
+            w00 = 0.0;
+            w01 = 0.0;
+        }
+        if (lx1 < 0 || lx1 >= W)
+        {
+            w10 = 0.0;
+            w11 = 0.0;
+        }
+        if (y0 < 0 || y0 >= H)
+        {
+            w00 = 0.0;
+            w10 = 0.0;
+        }
+        if (ly1 < 0 || ly1 >= H)
+        {
+            w01 = 0.0;
+            w11 = 0.0;
+        }
+        if (w00 + w10 + w01 + w11 <= 0.0)
+        {
+            out[0] = out[1] = out[2] = out[3] = 0.0;
+            return false;
+        }
+    }
+
+    const int cx0 = ClampI(x0, 0, W - 1);
+    const int cx1 = ClampI(lx1, 0, W - 1);
+    const int cy0 = ClampI(y0, 0, H - 1);
+    const int cy1 = ClampI(ly1, 0, H - 1);
+
+    const PIX* r0 = reinterpret_cast<const PIX*>(srcBase + static_cast<A_long>(cy0) * srcRow);
+    const PIX* r1 = reinterpret_cast<const PIX*>(srcBase + static_cast<A_long>(cy1) * srcRow);
+
+    const PIX& p00 = r0[cx0];
+    const PIX& p10 = r0[cx1];
+    const PIX& p01 = r1[cx0];
+    const PIX& p11 = r1[cx1];
+
+    const double a00 = p00.alpha / sc;
+    const double a10 = p10.alpha / sc;
+    const double a01 = p01.alpha / sc;
+    const double a11 = p11.alpha / sc;
+
+    out[0] = (p00.red / sc) * a00 * w00 + (p10.red / sc) * a10 * w10 + (p01.red / sc) * a01 * w01 +
+             (p11.red / sc) * a11 * w11;
+    out[1] = (p00.green / sc) * a00 * w00 + (p10.green / sc) * a10 * w10 + (p01.green / sc) * a01 * w01 +
+             (p11.green / sc) * a11 * w11;
+    out[2] = (p00.blue / sc) * a00 * w00 + (p10.blue / sc) * a10 * w10 + (p01.blue / sc) * a01 * w01 +
+             (p11.blue / sc) * a11 * w11;
+    out[3] = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+    return true;
+}
+
+template <typename PIX>
+static PF_Err RenderArcSamples(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld* dstW,
+                               const HRBInfo* info)
+{
+    typedef typename ChanOf<PIX>::type CH;
+
+    const double sc = ChanScale<CH>();
+
+    const int W = static_cast<int>(srcW->width);
+    const int H = static_cast<int>(srcW->height);
+    if (W <= 0 || H <= 0)
+        return PF_Err_NONE;
+
+    const int outW = static_cast<int>(dstW->width);
+    const int outH = static_cast<int>(dstW->height);
+
+    const char* srcBase = reinterpret_cast<const char*>(srcW->data);
+    char* dstBase = reinterpret_cast<char*>(dstW->data);
+    const A_long srcRow = srcW->rowbytes;
+    const A_long dstRow = dstW->rowbytes;
+
+    const double cx = info->cx;
+    const double cy = info->cy;
+    const double dxOff = static_cast<double>(info->dstOffX);
+    const double dyOff = static_cast<double>(info->dstOffY);
+
+    const bool rotate = (info->mode == HRB_E_ROT_SMOOTH);
+    const double span = rotate ? std::fabs(info->amountRad) : std::fabs(info->amount) / 100.0;
+    const double mid = rotate ? info->base : -info->base;
+
+    /* Clamped taps keep the frame covered ("size preserved"); with an expanded
+       border the picture fades into the margin instead. */
+    const bool clampMode = (outW <= W && outH <= H);
+
+    const int samples = info->precise ? 16 : 6;
+
+    int threads = static_cast<int>(std::thread::hardware_concurrency());
+    if (threads < 1)
+        threads = 1;
+    if (threads > 16)
+        threads = 16;
+
+    auto band = [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y)
+        {
+            PIX* row = reinterpret_cast<PIX*>(dstBase + static_cast<A_long>(y) * dstRow);
+            const double py = static_cast<double>(y) + dyOff + 0.5;
+
+            for (int x = 0; x < outW; ++x)
+            {
+                const double px = static_cast<double>(x) + dxOff + 0.5;
+                const double u = px - cx;
+                const double v = py - cy;
+
+                /* Per pixel phase so neighbouring pixels sample different
+                   angles; the seams read as noise instead of rings. */
+                unsigned int hsh = static_cast<unsigned int>(x) * 73856093u ^ static_cast<unsigned int>(y) * 19349663u;
+                hsh ^= hsh >> 13;
+                hsh *= 1274126177u;
+                const double phase = static_cast<double>(hsh & 1023u) / 1024.0;
+
+                double acc[4] = {0.0, 0.0, 0.0, 0.0};
+
+                for (int i = 0; i < samples; ++i)
+                {
+                    const double t = (static_cast<double>(i) + phase) / static_cast<double>(samples);
+                    const double a = (t - 0.5) * span + mid * span * 0.5;
+
+                    double sx, sy;
+                    if (rotate)
+                    {
+                        const double ca = std::cos(a);
+                        const double sa = std::sin(a);
+                        sx = cx + ca * u + sa * v;
+                        sy = cy - sa * u + ca * v;
+                    }
+                    else
+                    {
+                        const double s = 1.0 + a;
+                        sx = cx + u * s;
+                        sy = cy + v * s;
+                    }
+
+                    double p[4];
+                    if (!SampleSrcPremul<PIX>(srcBase, srcRow, W, H, sx, sy, clampMode, sc, p))
+                        continue;
+
+                    acc[0] += p[0];
+                    acc[1] += p[1];
+                    acc[2] += p[2];
+                    acc[3] += p[3];
+                }
+
+                const double inv_n = 1.0 / static_cast<double>(samples);
+                const double alpha = acc[3] * inv_n;
+                PIX* d = &row[x];
+
+                if (acc[3] > 0.0)
+                {
+                    const double inv_a = 1.0 / acc[3];
+                    d->red = StoreChan<CH>(acc[0] * inv_a * sc);
+                    d->green = StoreChan<CH>(acc[1] * inv_a * sc);
+                    d->blue = StoreChan<CH>(acc[2] * inv_a * sc);
+                }
+                else
+                {
+                    d->red = StoreChan<CH>(0.0);
+                    d->green = StoreChan<CH>(0.0);
+                    d->blue = StoreChan<CH>(0.0);
+                }
+                d->alpha = StoreChan<CH>(alpha * sc);
+            }
+        }
+    };
+
+    RunBands(band, outH, threads);
+
+    return PF_Err_NONE;
+}
+
+/* ------------------------------------------------------------------ */
 /*  public helpers                                                     */
 /* ------------------------------------------------------------------ */
 
@@ -737,21 +949,25 @@ PF_Err HrbRenderWorld(PF_InData* in_data, PF_OutData* out_data, PF_EffectWorld* 
 
     if (!err)
     {
-        const bool cascade = (info->mode == HRB_E_ROT_SMOOTH || info->mode == HRB_E_RAD_SMOOTH);
+        const bool smooth = (info->mode == HRB_E_ROT_SMOOTH || info->mode == HRB_E_RAD_SMOOTH);
+        const bool arcSamples = smooth && (info->kernel == 1);
 
         switch (format)
         {
         case PF_PixelFormat_ARGB32:
-            err = cascade ? RenderCascade<PF_Pixel>(in_data, srcW, dstW, info)
-                          : RenderPix<PF_Pixel>(in_data, srcW, dstW, info);
+            err = arcSamples ? RenderArcSamples<PF_Pixel>(in_data, srcW, dstW, info)
+                             : (smooth ? RenderCascade<PF_Pixel>(in_data, srcW, dstW, info)
+                                       : RenderPix<PF_Pixel>(in_data, srcW, dstW, info));
             break;
         case PF_PixelFormat_ARGB64:
-            err = cascade ? RenderCascade<PF_Pixel16>(in_data, srcW, dstW, info)
-                          : RenderPix<PF_Pixel16>(in_data, srcW, dstW, info);
+            err = arcSamples ? RenderArcSamples<PF_Pixel16>(in_data, srcW, dstW, info)
+                             : (smooth ? RenderCascade<PF_Pixel16>(in_data, srcW, dstW, info)
+                                       : RenderPix<PF_Pixel16>(in_data, srcW, dstW, info));
             break;
         case PF_PixelFormat_ARGB128:
-            err = cascade ? RenderCascade<PF_PixelFloat>(in_data, srcW, dstW, info)
-                          : RenderPix<PF_PixelFloat>(in_data, srcW, dstW, info);
+            err = arcSamples ? RenderArcSamples<PF_PixelFloat>(in_data, srcW, dstW, info)
+                             : (smooth ? RenderCascade<PF_PixelFloat>(in_data, srcW, dstW, info)
+                                       : RenderPix<PF_PixelFloat>(in_data, srcW, dstW, info));
             break;
         default:
             err = PF_Err_BAD_CALLBACK_PARAM;

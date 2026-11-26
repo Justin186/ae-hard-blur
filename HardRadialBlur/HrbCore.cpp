@@ -11,6 +11,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 static const double kPi = 3.14159265358979323846;
@@ -403,111 +404,74 @@ template <> inline double ChanScale<A_u_char>() { return 255.0; }
 template <> inline double ChanScale<A_u_short>() { return 32768.0; }
 template <> inline double ChanScale<PF_FpShort>() { return 1.0; }
 
-/* Bilinear tap into a premultiplied plane. The plane covers the whole output and
-   the layer sits at (offXi, offYi) inside it, so `sx`/`sy` are layer
-   coordinates and the plane index is the layer index plus that offset.
-   clampToLayer: taps that leave the layer clamp to its edge - used for pixels
-   inside the layer, so the frame keeps its colour instead of turning black.
-   Otherwise those taps contribute nothing, which leaves the expanded margin
-   showing the real swept shape instead of smeared edge streaks. */
-static inline void SamplePlaneAt(const float* buf, int planeW, int planeH, int layerW, int layerH, int offXi,
-                                 int offYi, double sx, double sy, bool clampToLayer, float out[4])
+/* Bilinear tap into a premultiplied plane that covers the whole output. `sx`/`sy`
+   are plane coordinates and clamp to the plane bounds - the same thing the
+   original module does with its buffer. Clamping (instead of dropping the tap)
+   matters: it lets content keep spreading through the expanded border, so later
+   passes can smooth it. Dropping the taps leaves hard edged polygons out there. */
+static inline void SamplePlaneAt(const float* buf, int planeW, int planeH, double sx, double sy, float out[4])
 {
-    const double fx = sx - 0.5 + offXi;
-    const double fy = sy - 0.5 + offYi;
+    const double fx = sx - 0.5;
+    const double fy = sy - 0.5;
 
     const int x0 = static_cast<int>(std::floor(fx));
     const int y0 = static_cast<int>(std::floor(fy));
     const double tx = fx - x0;
     const double ty = fy - y0;
 
-    const int lx0 = x0 - offXi;
-    const int ly0 = y0 - offYi;
-    const int lx1 = lx0 + 1;
-    const int ly1 = ly0 + 1;
+    const int cx0 = ClampI(x0, 0, planeW - 1);
+    const int cx1 = ClampI(x0 + 1, 0, planeW - 1);
+    const int cy0 = ClampI(y0, 0, planeH - 1);
+    const int cy1 = ClampI(y0 + 1, 0, planeH - 1);
 
-    double w00 = (1.0 - tx) * (1.0 - ty);
-    double w10 = tx * (1.0 - ty);
-    double w01 = (1.0 - tx) * ty;
-    double w11 = tx * ty;
+    const float* p00 = buf + (static_cast<size_t>(cy0) * planeW + cx0) * 4;
+    const float* p10 = buf + (static_cast<size_t>(cy0) * planeW + cx1) * 4;
+    const float* p01 = buf + (static_cast<size_t>(cy1) * planeW + cx0) * 4;
+    const float* p11 = buf + (static_cast<size_t>(cy1) * planeW + cx1) * 4;
 
-    int ax0, ax1, ay0, ay1;
-    if (clampToLayer)
-    {
-        ax0 = ClampI(lx0, 0, layerW - 1) + offXi;
-        ax1 = ClampI(lx1, 0, layerW - 1) + offXi;
-        ay0 = ClampI(ly0, 0, layerH - 1) + offYi;
-        ay1 = ClampI(ly1, 0, layerH - 1) + offYi;
-    }
-    else
-    {
-        if (lx0 < 0 || lx0 >= layerW)
-        {
-            w00 = 0.0;
-            w01 = 0.0;
-        }
-        if (lx1 < 0 || lx1 >= layerW)
-        {
-            w10 = 0.0;
-            w11 = 0.0;
-        }
-        if (ly0 < 0 || ly0 >= layerH)
-        {
-            w00 = 0.0;
-            w10 = 0.0;
-        }
-        if (ly1 < 0 || ly1 >= layerH)
-        {
-            w01 = 0.0;
-            w11 = 0.0;
-        }
-        ax0 = x0;
-        ax1 = x0 + 1;
-        ay0 = y0;
-        ay1 = y0 + 1;
-    }
-
-    const int bx0 = ClampI(ax0, 0, planeW - 1);
-    const int bx1 = ClampI(ax1, 0, planeW - 1);
-    const int by0 = ClampI(ay0, 0, planeH - 1);
-    const int by1 = ClampI(ay1, 0, planeH - 1);
-
-    const float* p00 = buf + (static_cast<size_t>(by0) * planeW + bx0) * 4;
-    const float* p10 = buf + (static_cast<size_t>(by0) * planeW + bx1) * 4;
-    const float* p01 = buf + (static_cast<size_t>(by1) * planeW + bx0) * 4;
-    const float* p11 = buf + (static_cast<size_t>(by1) * planeW + bx1) * 4;
+    const double w00 = (1.0 - tx) * (1.0 - ty);
+    const double w10 = tx * (1.0 - ty);
+    const double w01 = (1.0 - tx) * ty;
+    const double w11 = tx * ty;
 
     for (int c = 0; c < 4; ++c)
         out[c] = static_cast<float>(p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11);
 }
 
 /* Nearest tap, as the original's fast worker (RotBlur_L) reads it. */
-static inline void SampleNearestPlaneAt(const float* buf, int planeW, int planeH, int layerW, int layerH,
-                                        int offXi, int offYi, double sx, double sy, bool clampToLayer,
+static inline void SampleNearestPlaneAt(const float* buf, int planeW, int planeH, double sx, double sy,
                                         float out[4])
 {
-    int lx = static_cast<int>(std::floor(sx));
-    int ly = static_cast<int>(std::floor(sy));
-
-    if (clampToLayer)
-    {
-        lx = ClampI(lx, 0, layerW - 1);
-        ly = ClampI(ly, 0, layerH - 1);
-    }
-    else if (lx < 0 || lx >= layerW || ly < 0 || ly >= layerH)
-    {
-        out[0] = out[1] = out[2] = out[3] = 0.0f;
-        return;
-    }
-
-    const int px = ClampI(lx + offXi, 0, planeW - 1);
-    const int py = ClampI(ly + offYi, 0, planeH - 1);
+    const int px = ClampI(static_cast<int>(std::floor(sx)), 0, planeW - 1);
+    const int py = ClampI(static_cast<int>(std::floor(sy)), 0, planeH - 1);
     const float* p = buf + (static_cast<size_t>(py) * planeW + px) * 4;
 
     out[0] = p[0];
     out[1] = p[1];
     out[2] = p[2];
     out[3] = p[3];
+}
+
+/* Row bands across threads - the original module forks its workers the same way. */
+template <typename FN>
+static inline void RunBands(FN&& fn, int rows, int threads)
+{
+    if (threads <= 1 || rows < 64)
+    {
+        fn(0, rows);
+        return;
+    }
+
+    std::vector<std::thread> workers;
+    workers.reserve(static_cast<size_t>(threads));
+    for (int t = 0; t < threads; ++t)
+    {
+        const int y0 = rows * t / threads;
+        const int y1 = rows * (t + 1) / threads;
+        workers.emplace_back([&fn, y0, y1]() { fn(y0, y1); });
+    }
+    for (size_t i = 0; i < workers.size(); ++i)
+        workers[i].join();
 }
 
 template <typename PIX>
@@ -605,19 +569,18 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
         float* cur = bufA.data();
         float* nxt = bufB.data();
 
-        /* Without an expanded border the layer edge clamps, which keeps the frame
-           fully covered ("size preserved" in AviUtl). With the border expanded
-           AviUtl blurs the padded buffer instead, so samples outside the picture
-           fade instead of clamping - that is what makes the edge look continuous
-           instead of showing a hard frame boundary. */
-        const bool clampEdges = (outW <= W && outH <= H);
+        int threads = static_cast<int>(std::thread::hardware_concurrency());
+        if (threads < 1)
+            threads = 1;
+        if (threads > 16)
+            threads = 16;
 
         for (int k = 0; k < passes; ++k)
         {
-            /* Narrow to wide. The wide taps have to come last: the expanded
-               margin only receives content through them, and any later pass
-               would average it back towards zero. */
-            const double h = span / std::pow(2.0, static_cast<double>(passes + 1 - k));
+            /* Coarse to fine, like the original walks its steps down. The wide
+               taps spread the blur into the expanded border first and the narrow
+               ones then smooth it, which is why the original border looks soft. */
+            const double h = span / std::pow(2.0, static_cast<double>(k + 2));
             const double c = midFactor * h;
             const double a1 = c + h;
             const double a2 = c - h;
@@ -630,60 +593,63 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
             const double s1 = rotate ? 1.0 : (1.0 + a1);
             const double s2 = rotate ? 1.0 : (1.0 + a2);
 
-            for (int y = 0; y < outH; ++y)
-            {
-                /* px/py are layer coordinates; the plane is indexed by adding the
-                   layer origin offset back. */
-                const double py = static_cast<double>(y - offYi) + 0.5;
-                float* orow = nxt + static_cast<size_t>(y) * outW * 4;
+            const double ox = static_cast<double>(offXi);
+            const double oy = static_cast<double>(offYi);
 
-                for (int x = 0; x < outW; ++x)
+            auto band = [&](int yBegin, int yEnd) {
+                for (int y = yBegin; y < yEnd; ++y)
                 {
-                    const double px = static_cast<double>(x - offXi) + 0.5;
-                    const double u = px - cx;
-                    const double v = py - cy;
+                    /* px/py are layer coordinates; the plane holds the layer at
+                       (offXi, offYi), so plane = layer + offset. */
+                    const double py = static_cast<double>(y) - oy + 0.5;
+                    float* orow = nxt + static_cast<size_t>(y) * outW * 4;
 
-                    double x1, y1, x2, y2;
-                    if (rotate)
+                    for (int x = 0; x < outW; ++x)
                     {
-                        x1 = cx + ca1 * u + sa1 * v;
-                        y1 = cy - sa1 * u + ca1 * v;
-                        x2 = cx + ca2 * u + sa2 * v;
-                        y2 = cy - sa2 * u + ca2 * v;
-                    }
-                    else
-                    {
-                        x1 = cx + u * s1;
-                        y1 = cy + v * s1;
-                        x2 = cx + u * s2;
-                        y2 = cy + v * s2;
-                    }
+                        const double px = static_cast<double>(x) - ox + 0.5;
+                        const double u = px - cx;
+                        const double v = py - cy;
 
-                    float p1[4], p2[4];
-                    if (precise)
-                    {
-                        SamplePlaneAt(cur, outW, outH, W, H, offXi, offYi, x1 - srcOffX, y1 - srcOffY,
-                                      clampEdges, p1);
-                        SamplePlaneAt(cur, outW, outH, W, H, offXi, offYi, x2 - srcOffX, y2 - srcOffY,
-                                      clampEdges, p2);
-                    }
-                    else
-                    {
-                        SampleNearestPlaneAt(cur, outW, outH, W, H, offXi, offYi, x1 - srcOffX, y1 - srcOffY,
-                                             clampEdges, p1);
-                        SampleNearestPlaneAt(cur, outW, outH, W, H, offXi, offYi, x2 - srcOffX, y2 - srcOffY,
-                                             clampEdges, p2);
-                    }
+                        double x1, y1, x2, y2;
+                        if (rotate)
+                        {
+                            x1 = cx + ca1 * u + sa1 * v;
+                            y1 = cy - sa1 * u + ca1 * v;
+                            x2 = cx + ca2 * u + sa2 * v;
+                            y2 = cy - sa2 * u + ca2 * v;
+                        }
+                        else
+                        {
+                            x1 = cx + u * s1;
+                            y1 = cy + v * s1;
+                            x2 = cx + u * s2;
+                            y2 = cy + v * s2;
+                        }
 
-                    /* Planes are premultiplied, so a plain average is correct:
-                       colour and coverage fall together and no edge darkens. */
-                    float* o = orow + static_cast<size_t>(x) * 4;
-                    o[0] = (p1[0] + p2[0]) * 0.5f;
-                    o[1] = (p1[1] + p2[1]) * 0.5f;
-                    o[2] = (p1[2] + p2[2]) * 0.5f;
-                    o[3] = (p1[3] + p2[3]) * 0.5f;
+                        float p1[4], p2[4];
+                        if (precise)
+                        {
+                            SamplePlaneAt(cur, outW, outH, x1 - srcOffX + ox, y1 - srcOffY + oy, p1);
+                            SamplePlaneAt(cur, outW, outH, x2 - srcOffX + ox, y2 - srcOffY + oy, p2);
+                        }
+                        else
+                        {
+                            SampleNearestPlaneAt(cur, outW, outH, x1 - srcOffX + ox, y1 - srcOffY + oy, p1);
+                            SampleNearestPlaneAt(cur, outW, outH, x2 - srcOffX + ox, y2 - srcOffY + oy, p2);
+                        }
+
+                        /* Planes are premultiplied, so a plain average is correct:
+                           colour and coverage fall together and no edge darkens. */
+                        float* o = orow + static_cast<size_t>(x) * 4;
+                        o[0] = (p1[0] + p2[0]) * 0.5f;
+                        o[1] = (p1[1] + p2[1]) * 0.5f;
+                        o[2] = (p1[2] + p2[2]) * 0.5f;
+                        o[3] = (p1[3] + p2[3]) * 0.5f;
+                    }
                 }
-            }
+            };
+
+            RunBands(band, outH, threads);
 
             float* tmp = cur;
             cur = nxt;

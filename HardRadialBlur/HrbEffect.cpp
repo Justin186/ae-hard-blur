@@ -30,6 +30,10 @@ static inline double ClampD(double v, double lo, double hi)
     return v;
 }
 
+static const char* kBorderChoices[3] = {"Clamp|Reflect|Tile|Transparent",
+                                       "钳制|反射|平铺|透明",
+                                       "クランプ|反射|タイル|透明"};
+
 /* Label for the shared "keep layer size" checkbox, per UI language. Checked
    (the default) keeps the layer size, like AviUtl's size-preserved mode;
    unchecked lets the border grow so the blur can spill outside the layer. */
@@ -39,10 +43,10 @@ static const char* KeepSizeLabel(PF_InData* in_data, PF_OutData* out_data)
     return k[HrbGetUILang(in_data, out_data)];
 }
 
-/* Label for the shared "clamp edge samples" checkbox. */
-static const char* ClampLabel(PF_InData* in_data, PF_OutData* out_data)
+/* Label for the shared "out-of-frame samples" popup. */
+static const char* BorderLabel(PF_InData* in_data, PF_OutData* out_data)
 {
-    static const char* k[3] = {"Clamp Edge", "边缘钳制", "端をクランプ"};
+    static const char* k[3] = {"Border", "边界处理", "境界"};
     return k[HrbGetUILang(in_data, out_data)];
 }
 
@@ -88,7 +92,8 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ClampLabel(in_data, out_data), TRUE, 0, HRB_DISK_CLAMP);
+    PF_ADD_POPUP(BorderLabel(in_data, out_data), 4, 1, kBorderChoices[HrbGetUILang(in_data, out_data)],
+                 HRB_DISK_CLAMP);
 
     out_data->num_params = P_COUNT + 3;
     return PF_Err_NONE;
@@ -144,7 +149,8 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ClampLabel(in_data, out_data), TRUE, 0, HRB_DISK_CLAMP);
+    PF_ADD_POPUP(BorderLabel(in_data, out_data), 4, 1, kBorderChoices[HrbGetUILang(in_data, out_data)],
+                 HRB_DISK_CLAMP);
 
     out_data->num_params = P_COUNT + 3;
     return PF_Err_NONE;
@@ -200,7 +206,8 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ClampLabel(in_data, out_data), TRUE, 0, HRB_DISK_CLAMP);
+    PF_ADD_POPUP(BorderLabel(in_data, out_data), 4, 1, kBorderChoices[HrbGetUILang(in_data, out_data)],
+                 HRB_DISK_CLAMP);
 
     out_data->num_params = P_COUNT + 3;
     return PF_Err_NONE;
@@ -247,7 +254,8 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ClampLabel(in_data, out_data), TRUE, 0, HRB_DISK_CLAMP);
+    PF_ADD_POPUP(BorderLabel(in_data, out_data), 4, 1, kBorderChoices[HrbGetUILang(in_data, out_data)],
+                 HRB_DISK_CLAMP);
 
     out_data->num_params = P_COUNT + 3;
     return PF_Err_NONE;
@@ -305,7 +313,8 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ClampLabel(in_data, out_data), TRUE, 0, HRB_DISK_CLAMP);
+    PF_ADD_POPUP(BorderLabel(in_data, out_data), 4, 1, kBorderChoices[HrbGetUILang(in_data, out_data)],
+                 HRB_DISK_CLAMP);
 
     out_data->num_params = P_COUNT + 3;
     return PF_Err_NONE;
@@ -368,7 +377,8 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
     AEFX_CLR_STRUCT(def);
-    PF_ADD_CHECKBOXX(ClampLabel(in_data, out_data), TRUE, 0, HRB_DISK_CLAMP);
+    PF_ADD_POPUP(BorderLabel(in_data, out_data), 4, 1, kBorderChoices[HrbGetUILang(in_data, out_data)],
+                 HRB_DISK_CLAMP);
 
     out_data->num_params = P_COUNT + 3;
     return PF_Err_NONE;
@@ -523,7 +533,7 @@ static PF_Err Render(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* para
     ResolvePattern(&info, in_data);
 
     /* Shared switches sit after each effect's own parameters. */
-    info.clampEdge = params[P_COUNT + 2]->u.bd.value ? 1 : 0;
+    info.border = static_cast<int>(params[P_COUNT + 2]->u.pd.value) - 1;
 
     /* The output buffer is grown by FrameSetup; map output pixels back to layer
        coordinates. */

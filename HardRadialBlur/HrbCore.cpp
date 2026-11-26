@@ -138,17 +138,44 @@ static double Profile(double x, double amp, double eg, double base, int pattern)
 /*  sampling                                                           */
 /* ------------------------------------------------------------------ */
 
+/* Maps an out-of-range sample index back inside [0, n) for a border mode:
+   0 clamp, 1 mirror, 2 repeat. Mode 3 (transparent) is handled by the callers,
+   which drop those taps instead of mapping them. */
+static inline int HrbWrap(int v, int n, int mode)
+{
+    if (v >= 0 && v < n)
+        return v;
+
+    if (mode == 1)
+    {
+        const int period = 2 * n;
+        int t = v % period;
+        if (t < 0)
+            t += period;
+        return (t < n) ? t : (period - 1 - t);
+    }
+
+    if (mode == 2)
+    {
+        int t = v % n;
+        if (t < 0)
+            t += n;
+        return t;
+    }
+
+    return v < 0 ? 0 : n - 1;
+}
+
 /* Bilinear tap at (sx, sy), accumulating into acc[0..3] = a, r, g, b.
    AE hands effects straight (unpremultiplied) colour, so the samples are
    premultiplied here; interpolating straight colour would darken every soft
    edge. Divide the colour accumulators by acc[0] to get straight colour back.
-   zeroOutside: taps outside the frame contribute nothing. That is what AviUtl
-   does once the area is expanded - the padding is transparent, so the border
-   shows the real stepped blur instead of a clamped edge smear. Without it the
-   coordinates clamp to the frame edge and the layer stays fully covered. */
+   border: out-of-frame taps are mapped back with HrbWrap (0 clamp, 1 mirror,
+   2 repeat); border 3 drops them, which is what AviUtl does once the area is
+   expanded - the margin then shows the real stepped blur instead of a smear. */
 template <typename PIX>
 static inline void BilinearAcc(const char* srcBase, A_long srcRow, int W, int H, double sx, double sy,
-                               bool zeroOutside, double acc[4])
+                               int border, double acc[4])
 {
     const double fx = sx - 0.5;
     const double fy = sy - 0.5;
@@ -158,10 +185,10 @@ static inline void BilinearAcc(const char* srcBase, A_long srcRow, int W, int H,
     const double tx = fx - x0;
     const double ty = fy - y0;
 
-    const int cx0 = ClampI(x0, 0, W - 1);
-    const int cx1 = ClampI(x0 + 1, 0, W - 1);
-    const int cy0 = ClampI(y0, 0, H - 1);
-    const int cy1 = ClampI(y0 + 1, 0, H - 1);
+    const int cx0 = HrbWrap(x0, W, border);
+    const int cx1 = HrbWrap(x0 + 1, W, border);
+    const int cy0 = HrbWrap(y0, H, border);
+    const int cy1 = HrbWrap(y0 + 1, H, border);
 
     const PIX* row0 = reinterpret_cast<const PIX*>(srcBase + static_cast<A_long>(cy0) * srcRow);
     const PIX* row1 = reinterpret_cast<const PIX*>(srcBase + static_cast<A_long>(cy1) * srcRow);
@@ -176,7 +203,7 @@ static inline void BilinearAcc(const char* srcBase, A_long srcRow, int W, int H,
     double w01 = (1.0 - tx) * ty;
     double w11 = tx * ty;
 
-    if (zeroOutside)
+    if (border == 3)
     {
         if (x0 < 0 || x0 >= W)
         {
@@ -234,7 +261,7 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
 
     /* Expanded border: outside the picture is transparent padding, so the margin
        shows the real stepped blur. Keep size: clamp, the layer stays covered. */
-    const bool zeroOutside = (outW > W || outH > H) || !info->clampEdge;
+    const int border = info->border;
 
     /* Everything is normalized against the *actual* render resolution, so the
        look does not change between Full / Half / Third quality previews. */
@@ -341,7 +368,7 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                 /* Layer space -> input world space; samples clamp to the frame
                    edge, exactly like the original module's workers. */
                 BilinearAcc<PIX>(srcBase, srcRow, W, H, ca * dx + sa * dy + cx - srcOffX,
-                                 -sa * dx + ca * dy + cy - srcOffY, zeroOutside, acc);
+                                 -sa * dx + ca * dy + cy - srcOffY, border, acc);
                 break;
             }
             case HRB_E_RAD_HARD:
@@ -354,7 +381,7 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                                             info->base, info->pattern);
                 const double s = 1.0 - prof * info->amount;
 
-                BilinearAcc<PIX>(srcBase, srcRow, W, H, cx + dx * s - srcOffX, cy + dy * s - srcOffY, zeroOutside, acc);
+                BilinearAcc<PIX>(srcBase, srcRow, W, H, cx + dx * s - srcOffX, cy + dy * s - srcOffY, border, acc);
                 break;
             }
             case HRB_E_DIR_HARD:
@@ -367,7 +394,7 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                 const double p = prof * info->amount * pxScale;
 
                 BilinearAcc<PIX>(srcBase, srcRow, W, H, px + sinA * p - srcOffX, py + cosA * p - srcOffY,
-                                 zeroOutside, acc);
+                                 border, acc);
                 break;
             }
             case HRB_E_WHIRL:
@@ -383,17 +410,17 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                 const double sa = lutSin[li];
 
                 BilinearAcc<PIX>(srcBase, srcRow, W, H, cx + u * ca + v * sa - srcOffX,
-                                 cy - u * sa + v * ca - srcOffY, zeroOutside, acc);
+                                 cy - u * sa + v * ca - srcOffY, border, acc);
                 break;
             }
             case HRB_E_ROT_SMOOTH:
             case HRB_E_RAD_SMOOTH:
                 /* Handled by the multi pass cascade before this kernel runs. */
-                BilinearAcc<PIX>(srcBase, srcRow, W, H, px - srcOffX, py - srcOffY, zeroOutside, acc);
+                BilinearAcc<PIX>(srcBase, srcRow, W, H, px - srcOffX, py - srcOffY, border, acc);
                 break;
             default:
             {
-                BilinearAcc<PIX>(srcBase, srcRow, W, H, px - srcOffX, py - srcOffY, zeroOutside, acc);
+                BilinearAcc<PIX>(srcBase, srcRow, W, H, px - srcOffX, py - srcOffY, border, acc);
                 break;
             }
             }
@@ -441,7 +468,7 @@ template <> inline double ChanScale<PF_FpShort>() { return 1.0; }
    matters: it lets content keep spreading through the expanded border, so later
    passes can smooth it. Dropping the taps leaves hard edged polygons out there. */
 static inline void SamplePlaneAt(const float* buf, int planeW, int planeH, double sx, double sy,
-                                 bool zeroOutside, float out[4])
+                                 int border, float out[4])
 {
     const double fx = sx - 0.5;
     const double fy = sy - 0.5;
@@ -451,10 +478,10 @@ static inline void SamplePlaneAt(const float* buf, int planeW, int planeH, doubl
     const double tx = fx - x0;
     const double ty = fy - y0;
 
-    const int cx0 = ClampI(x0, 0, planeW - 1);
-    const int cx1 = ClampI(x0 + 1, 0, planeW - 1);
-    const int cy0 = ClampI(y0, 0, planeH - 1);
-    const int cy1 = ClampI(y0 + 1, 0, planeH - 1);
+    const int cx0 = HrbWrap(x0, planeW, border);
+    const int cx1 = HrbWrap(x0 + 1, planeW, border);
+    const int cy0 = HrbWrap(y0, planeH, border);
+    const int cy1 = HrbWrap(y0 + 1, planeH, border);
 
     const float* p00 = buf + (static_cast<size_t>(cy0) * planeW + cx0) * 4;
     const float* p10 = buf + (static_cast<size_t>(cy0) * planeW + cx1) * 4;
@@ -466,7 +493,7 @@ static inline void SamplePlaneAt(const float* buf, int planeW, int planeH, doubl
     double w01 = (1.0 - tx) * ty;
     double w11 = tx * ty;
 
-    if (zeroOutside)
+    if (border == 3)
     {
         if (x0 < 0 || x0 >= planeW)
         {
@@ -496,19 +523,19 @@ static inline void SamplePlaneAt(const float* buf, int planeW, int planeH, doubl
 
 /* Nearest tap, as the original's fast worker (RotBlur_L) reads it. */
 static inline void SampleNearestPlaneAt(const float* buf, int planeW, int planeH, double sx, double sy,
-                                        bool zeroOutside, float out[4])
+                                        int border, float out[4])
 {
     const int rx = static_cast<int>(std::floor(sx));
     const int ry = static_cast<int>(std::floor(sy));
 
-    if (zeroOutside && (rx < 0 || rx >= planeW || ry < 0 || ry >= planeH))
+    if (border == 3 && (rx < 0 || rx >= planeW || ry < 0 || ry >= planeH))
     {
         out[0] = out[1] = out[2] = out[3] = 0.0f;
         return;
     }
 
-    const int px = ClampI(rx, 0, planeW - 1);
-    const int py = ClampI(ry, 0, planeH - 1);
+    const int px = HrbWrap(rx, planeW, border);
+    const int py = HrbWrap(ry, planeH, border);
     const float* p = buf + (static_cast<size_t>(py) * planeW + px) * 4;
 
     out[0] = p[0];
@@ -636,7 +663,7 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
 
         /* Expanded border, or the clamp switch turned off: outside the plane is
            transparent instead of being clamped to the edge. */
-        const bool zeroOutside = (outW > W || outH > H) || !info->clampEdge;
+        const int border = info->border;
 
         int threads = static_cast<int>(std::thread::hardware_concurrency());
         if (threads < 1)
@@ -698,13 +725,13 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
                         float p1[4], p2[4];
                         if (precise)
                         {
-                            SamplePlaneAt(cur, outW, outH, x1 - srcOffX + ox, y1 - srcOffY + oy, zeroOutside, p1);
-                            SamplePlaneAt(cur, outW, outH, x2 - srcOffX + ox, y2 - srcOffY + oy, zeroOutside, p2);
+                            SamplePlaneAt(cur, outW, outH, x1 - srcOffX + ox, y1 - srcOffY + oy, border, p1);
+                            SamplePlaneAt(cur, outW, outH, x2 - srcOffX + ox, y2 - srcOffY + oy, border, p2);
                         }
                         else
                         {
-                            SampleNearestPlaneAt(cur, outW, outH, x1 - srcOffX + ox, y1 - srcOffY + oy, zeroOutside, p1);
-                            SampleNearestPlaneAt(cur, outW, outH, x2 - srcOffX + ox, y2 - srcOffY + oy, zeroOutside, p2);
+                            SampleNearestPlaneAt(cur, outW, outH, x1 - srcOffX + ox, y1 - srcOffY + oy, border, p1);
+                            SampleNearestPlaneAt(cur, outW, outH, x2 - srcOffX + ox, y2 - srcOffY + oy, border, p2);
                         }
 
                         /* Planes are premultiplied, so a plain average is correct:
@@ -781,7 +808,7 @@ static PF_Err RenderCascade(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectW
    fell outside. */
 template <typename PIX>
 static inline bool SampleSrcPremul(const char* srcBase, A_long srcRow, int W, int H, double sx, double sy,
-                                   bool clampMode, double sc, double out[4])
+                                   int border, double sc, double out[4])
 {
     const double fx = sx - 0.5;
     const double fy = sy - 0.5;
@@ -799,7 +826,7 @@ static inline bool SampleSrcPremul(const char* srcBase, A_long srcRow, int W, in
     double w01 = (1.0 - tx) * ty;
     double w11 = tx * ty;
 
-    if (!clampMode)
+    if (border == 3)
     {
         if (x0 < 0 || x0 >= W)
         {
@@ -828,10 +855,10 @@ static inline bool SampleSrcPremul(const char* srcBase, A_long srcRow, int W, in
         }
     }
 
-    const int cx0 = ClampI(x0, 0, W - 1);
-    const int cx1 = ClampI(lx1, 0, W - 1);
-    const int cy0 = ClampI(y0, 0, H - 1);
-    const int cy1 = ClampI(ly1, 0, H - 1);
+    const int cx0 = HrbWrap(x0, W, border);
+    const int cx1 = HrbWrap(lx1, W, border);
+    const int cy0 = HrbWrap(y0, H, border);
+    const int cy1 = HrbWrap(ly1, H, border);
 
     const PIX* r0 = reinterpret_cast<const PIX*>(srcBase + static_cast<A_long>(cy0) * srcRow);
     const PIX* r1 = reinterpret_cast<const PIX*>(srcBase + static_cast<A_long>(cy1) * srcRow);
@@ -888,7 +915,7 @@ static PF_Err RenderArcSamples(PF_InData* in_data, PF_EffectWorld* srcW, PF_Effe
 
     /* Clamped taps keep the frame covered ("size preserved"); with an expanded
        border the picture fades into the margin instead. */
-    const bool clampMode = (outW <= W && outH <= H) && (info->clampEdge != 0);
+    const int border = info->border;
 
     /* Fixed sample count: 16 for high quality, 6 for low. Cost stays flat across
        amounts, which matters more than extra taps on very wide sweeps. */
@@ -944,7 +971,7 @@ static PF_Err RenderArcSamples(PF_InData* in_data, PF_EffectWorld* srcW, PF_Effe
                     }
 
                     double p[4];
-                    if (!SampleSrcPremul<PIX>(srcBase, srcRow, W, H, sx, sy, clampMode, sc, p))
+                    if (!SampleSrcPremul<PIX>(srcBase, srcRow, W, H, sx, sy, border, sc, p))
                         continue;
 
                     acc[0] += p[0];

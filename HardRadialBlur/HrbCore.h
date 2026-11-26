@@ -57,7 +57,7 @@ typedef struct HRBInfo
     int    quality;         // smooth blurs: 0 = highest sample density, each step halves the pass count
     int    precise;         // rotate smooth: 1 = bilinear taps (AviUtl high precision), 0 = nearest taps
     int    kernel;          // smooth blurs: 0 = multi pass cascade (AviUtl style), 1 = single pass arc sampling
-    int    clampEdge;       // 1 = out-of-frame samples clamp to the edge, 0 = they count as transparent
+    int    border;          // out-of-frame sampling: 0 clamp, 1 mirror, 2 repeat, 3 transparent
     /* Smart Render world placement. AE hands out the rects either in layer or in
        already downsampled coordinates; srcRectW/H let the kernel derive which
        one is in use instead of hard coding an assumption. */

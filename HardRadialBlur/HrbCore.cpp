@@ -412,7 +412,12 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                 const double dx = px - hw;
                 const double dy = py - hh;
 
-                const double prof = Profile((cosA * dx - sinA * dy) / info->bump, info->amp, info->eg,
+                /* Bump Size is a pixel slider; AE only downsamples point
+                   parameters for reduced resolution previews, so convert it to
+                   world pixels or the band density changes with preview quality
+                   (rotate/radial hard blur already normalize against the world). */
+                const double bumpPx = (info->bump > 0.0 ? info->bump : 1.0) * pxScale;
+                const double prof = Profile((cosA * dx - sinA * dy) / bumpPx, info->amp, info->eg,
                                             info->base, info->pattern);
                 const double p = prof * info->amount * pxScale;
 

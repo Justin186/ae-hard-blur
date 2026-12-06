@@ -92,7 +92,9 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_CHECKBOXX(KeepSizeLabel(in_data, out_data), TRUE, 0, HRB_DISK_EXPAND);
     AEFX_CLR_STRUCT(def);
-    PF_ADD_POPUP(BorderLabel(in_data, out_data), 4, 1, kBorderChoices[HrbGetUILang(in_data, out_data)],
+    /* Default to Transparent: with the canvas expanded (Keep Size off) that is
+       the AviUtl behaviour, and it is also the safest starting point. */
+    PF_ADD_POPUP(BorderLabel(in_data, out_data), 4, 4, kBorderChoices[HrbGetUILang(in_data, out_data)],
                  HRB_DISK_CLAMP);
 
     out_data->num_params = P_COUNT + 3;
@@ -576,6 +578,13 @@ static PF_Err Render(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* para
        coordinates. */
     info.dstOffX = -static_cast<int>(in_data->output_origin_x);
     info.dstOffY = -static_cast<int>(in_data->output_origin_y);
+
+    /* With Keep Size off the margin around the picture is empty, like AviUtl's
+       "領域拡張": out-of-frame taps must stay transparent whatever the Border
+       popup says (otherwise Reflect/Tile mirror or repeat the picture into the
+       corners of the expanded canvas). */
+    if (info.dstOffX != 0 || info.dstOffY != 0)
+        info.border = 3;
 
     return HrbRenderWorld(in_data, out_data, &params[0]->u.ld, reinterpret_cast<PF_EffectWorld*>(output), &info);
 }

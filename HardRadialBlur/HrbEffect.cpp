@@ -175,7 +175,7 @@ static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
 #define PLUGIN_DESC "\nStepped directional blur.\rPort of AviUtl DirHardBlur (T_RotBlur_Module)."
 
 enum { P_AMOUNT = 0, P_BUMP, P_ANGLE, P_RANDW, P_ROUND, P_BASE, P_SEED, P_COUNT };
-enum { D_AMOUNT = 1, D_BUMP, D_ANGLE, D_RANDW, D_ROUND, D_BASE, D_SEED };
+enum { D_AMOUNT = 1, D_BUMP, D_ANGLE = 90, D_RANDW = 50, D_ROUND = 0, D_BASE = 0, D_SEED = 1 };
 
 static const char* kNames[3][P_COUNT] = {
     {"Blur Amount", "Bump Size", "Angle", "Random Width", "Roundness", "Base", "Pattern"},
@@ -206,7 +206,9 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_FLOAT_SLIDERX(n[P_BUMP], 1, 1000, 1, 1000, 30, 0, 0, 1, D_BUMP);
     AEFX_CLR_STRUCT(def);
-    PF_ADD_FLOAT_SLIDERX(n[P_ANGLE], -3600, 3600, -3600, 3600, 0, 1, 0, 1, D_ANGLE);
+    /* AE's own dial: 0 = up, 90 = right. Default 90 (horizontal) matches the
+       built-in Directional Blur; the kernel keeps reading the value as is. */
+    PF_ADD_ANGLE(n[P_ANGLE], D_ANGLE, D_ANGLE);
     AEFX_CLR_STRUCT(def);
     PF_ADD_FLOAT_SLIDERX(n[P_RANDW], 0, 100, 0, 100, 50, 0, 0, 1, D_RANDW);
     AEFX_CLR_STRUCT(def);
@@ -238,7 +240,7 @@ static void FillFromParams(PF_InData* in_data, PF_ParamDef* v[], HRBInfo* info)
     info->mode = HRB_E_DIR_HARD;
     info->amount = static_cast<double>(v[P_AMOUNT]->u.fs_d.value);
     info->bump = std::fmax(1.0, static_cast<double>(v[P_BUMP]->u.fs_d.value));
-    info->angleRad = static_cast<double>(v[P_ANGLE]->u.fs_d.value) * kPi / 180.0;
+    info->angleRad = static_cast<double>(v[P_ANGLE]->u.ad.value) / 65536.0 * kPi / 180.0;
     info->amp = 1.0 - ClampD(static_cast<double>(v[P_RANDW]->u.fs_d.value), 0.0, 100.0) / 100.0;
     info->eg = ClampD(static_cast<double>(v[P_ROUND]->u.fs_d.value), -100.0, 100.0) / 100.0;
     info->base = ClampD(static_cast<double>(v[P_BASE]->u.fs_d.value), -100.0, 100.0) / 100.0;
@@ -461,8 +463,13 @@ static PF_Err GlobalSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
    blur can spill outside the layer, like AviUtl with size preservation off. */
 static PF_Err FrameSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
 {
-    out_data->width = in_data->width;
-    out_data->height = in_data->height;
+    /* The canvas is whatever the previous effect handed us: if an earlier
+       effect on this layer expanded the buffer, that larger image is the new
+       layer, exactly like chaining effects in AviUtl. */
+    const A_long baseW = params[0]->u.ld.width;
+    const A_long baseH = params[0]->u.ld.height;
+    out_data->width = baseW;
+    out_data->height = baseH;
     out_data->origin.x = 0;
     out_data->origin.y = 0;
 
@@ -482,8 +489,12 @@ static PF_Err FrameSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* 
         return PF_Err_NONE;
 
     const double v = static_cast<double>(amt.u.fs_d.value);
-    const double halfDiag = 0.5 * std::sqrt(static_cast<double>(in_data->width) * in_data->width +
-                                           static_cast<double>(in_data->height) * in_data->height);
+    const double halfDiag =
+        0.5 * std::sqrt(static_cast<double>(baseW) * baseW + static_cast<double>(baseH) * baseH);
+    const double dsScale =
+        (in_data->downsample_x.den != 0)
+            ? static_cast<double>(in_data->downsample_x.num) / static_cast<double>(in_data->downsample_x.den)
+            : 1.0;
 
     int ex = 0, ey = 0;
 
@@ -493,8 +504,8 @@ static PF_Err FrameSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* 
        amount, exactly like the original "size preserve off" mode. */
     (void)v;
     const double diag = 2.0 * halfDiag;
-    ex = static_cast<int>(std::ceil((diag - in_data->width) * 0.5 + 1.0));
-    ey = static_cast<int>(std::ceil((diag - in_data->height) * 0.5 + 1.0));
+    ex = static_cast<int>(std::ceil((diag - baseW) * 0.5 + 1.0));
+    ey = static_cast<int>(std::ceil((diag - baseH) * 0.5 + 1.0));
 #else
     int e = 0;
     #if HRB_EFFECT == HRB_E_RAD_HARD
@@ -502,7 +513,7 @@ static PF_Err FrameSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* 
     #elif HRB_EFFECT == HRB_E_RAD_SMOOTH
     e = static_cast<int>(std::ceil(halfDiag * std::fabs(v) / 100.0 * 0.5));
     #elif HRB_EFFECT == HRB_E_DIR_HARD
-    e = static_cast<int>(std::ceil(std::fabs(v) * 0.5));
+    e = static_cast<int>(std::ceil(std::fabs(v) * 0.5 * dsScale));
     #endif
     ex = ey = e;
 #endif
@@ -519,8 +530,8 @@ static PF_Err FrameSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* 
     /* The smooth blurs hold two RGBA float planes of the whole output, so cap the
        border to keep the buffer inside a sane memory budget (6 megapixels). */
     {
-        const double w = static_cast<double>(in_data->width);
-        const double h = static_cast<double>(in_data->height);
+        const double w = static_cast<double>(baseW);
+        const double h = static_cast<double>(baseH);
         const double areaLimit = 6.0e6;
         const double area = (w + 2.0 * ex) * (h + 2.0 * ey);
         if (area > areaLimit)
@@ -535,8 +546,8 @@ static PF_Err FrameSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* 
         }
     }
 
-    out_data->width = in_data->width + 2 * ex;
-    out_data->height = in_data->height + 2 * ey;
+    out_data->width = baseW + 2 * ex;
+    out_data->height = baseH + 2 * ey;
     out_data->origin.x = ex;
     out_data->origin.y = ey;
 

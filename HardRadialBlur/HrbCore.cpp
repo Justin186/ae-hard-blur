@@ -278,8 +278,13 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
        look does not change between Full / Half / Third quality previews. */
     const double halfDiag = 0.5 * std::sqrt(static_cast<double>(W) * W + static_cast<double>(H) * H);
     const double invR = (halfDiag > 0.0) ? (1.0 / halfDiag) : 0.0;
-    const double hw = W * 0.5;
-    const double hh = H * 0.5;
+    /* Center of the layer in layer coordinates. W/H cover the expanded margin
+       when an earlier effect grew the buffer, so derive the layer size from
+       the output geometry instead (otherwise the bands shift by the margin). */
+    const double layerW = static_cast<double>(outW) + 2.0 * static_cast<double>(info->dstOffX);
+    const double layerH = static_cast<double>(outH) + 2.0 * static_cast<double>(info->dstOffY);
+    const double hw = layerW * 0.5;
+    const double hh = layerH * 0.5;
 
     /* in_data->width/height are always the FULL resolution layer size, while the
        world we get may be downsampled for previews. */
@@ -294,9 +299,14 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
     const double cx = info->cx;
     const double cy = info->cy;
 
-    /* Sliders that mean "pixels" (direction blur amount) are NOT auto adjusted,
-       so they still need the world/full ratio. */
-    const double pxScale = (in_data->width > 0) ? (static_cast<double>(W) / in_data->width) : 1.0;
+    /* Sliders that mean "pixels" (direction blur amount) follow the preview
+       downsample factor only. Deriving it from W would also fold in an upstream
+       expansion margin, which is now part of the canvas and must not rescale
+       pixel parameters. */
+    const double pxScale =
+        (in_data->downsample_x.den != 0)
+            ? static_cast<double>(in_data->downsample_x.num) / static_cast<double>(in_data->downsample_x.den)
+            : 1.0;
 
     /* Rect coordinates and the world size may disagree by the preview downsample
        factor; derive it so both spaces are handled with one formula. */
@@ -425,12 +435,14 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                    world pixels or the band density changes with preview quality
                    (rotate/radial hard blur already normalize against the world). */
                 const double bumpPx = (info->bump > 0.0 ? info->bump : 1.0) * pxScale;
-                const double prof = Profile((cosA * dx - sinA * dy) / bumpPx, info->amp, info->eg,
+                const double prof = Profile((cosA * dx + sinA * dy) / bumpPx, info->amp, info->eg,
                                             info->base, info->pattern);
                 const double p = prof * info->amount * pxScale;
 
+                /* AE's angle dial: 0 = up, 90 = right, so the displacement axis
+                   is (sin, -cos) and the bands stay perpendicular to it. */
                 const double sx0 = px + sinA * p - srcOffX;
-                const double sy0 = py + cosA * p - srcOffY;
+                const double sy0 = py - cosA * p - srcOffY;
 
                 /* AviUtl "simple correction": pre-blur along the displacement
                    axis with the built-in direction blur's kernel, taken from
@@ -456,9 +468,9 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                             const double t = i * tStep;
                             const double wgt =
                                 1.0 - static_cast<double>(i) * i / (static_cast<double>(n) * n);
-                            BilinearAcc<PIX>(srcBase, srcRow, W, H, sx0 + sinA * t, sy0 + cosA * t, border,
+                            BilinearAcc<PIX>(srcBase, srcRow, W, H, sx0 + sinA * t, sy0 - cosA * t, border,
                                              acc, wgt);
-                            BilinearAcc<PIX>(srcBase, srcRow, W, H, sx0 - sinA * t, sy0 - cosA * t, border,
+                            BilinearAcc<PIX>(srcBase, srcRow, W, H, sx0 - sinA * t, sy0 + cosA * t, border,
                                              acc, wgt);
                         }
                     }

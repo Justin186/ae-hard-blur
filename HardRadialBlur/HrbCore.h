@@ -28,6 +28,10 @@
 /* Disk id of the shared "clamp out-of-frame samples" switch. */
 #define HRB_DISK_CLAMP 201
 
+/* Disk ids of the directional hard blur "simple correction" pre-blur. */
+#define HRB_DISK_SIMPLE 202
+#define HRB_DISK_COEFF 203
+
 /* One effect per compiled binary: HRB_EFFECT selects which one. */
 #define HRB_E_ROT_HARD 1
 #define HRB_E_RAD_HARD 2
@@ -58,6 +62,8 @@ typedef struct HRBInfo
     int    precise;         // rotate smooth: 1 = bilinear taps (AviUtl high precision), 0 = nearest taps
     int    kernel;          // smooth blurs: 0 = multi pass cascade (AviUtl style), 1 = single pass arc sampling
     int    border;          // out-of-frame sampling: 0 clamp, 1 mirror, 2 repeat, 3 transparent
+    int    simple;          // directional hard blur: AviUtl "simple correction" pre-blur
+    double coeff;           // ... its coefficient, percent
     /* Smart Render world placement. AE hands out the rects either in layer or in
        already downsampled coordinates; srcRectW/H let the kernel derive which
        one is in use instead of hard coding an assumption. */

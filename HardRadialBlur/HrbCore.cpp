@@ -178,7 +178,7 @@ static inline int HrbWrap(int v, int n, int mode)
    expanded - the margin then shows the real stepped blur instead of a smear. */
 template <typename PIX>
 static inline void BilinearAcc(const char* srcBase, A_long srcRow, int W, int H, double sx, double sy,
-                               int border, double acc[4])
+                               int border, double acc[4], double wmul = 1.0)
 {
     const double fx = sx - 0.5;
     const double fy = sy - 0.5;
@@ -228,6 +228,14 @@ static inline void BilinearAcc(const char* srcBase, A_long srcRow, int W, int H,
             w01 = 0.0;
             w11 = 0.0;
         }
+    }
+
+    if (wmul != 1.0)
+    {
+        w00 *= wmul;
+        w10 *= wmul;
+        w01 *= wmul;
+        w11 *= wmul;
     }
 
     acc[0] += p00.alpha * w00 + p10.alpha * w10 + p01.alpha * w01 + p11.alpha * w11;
@@ -421,8 +429,48 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                                             info->base, info->pattern);
                 const double p = prof * info->amount * pxScale;
 
-                BilinearAcc<PIX>(srcBase, srcRow, W, H, px + sinA * p - srcOffX, py + cosA * p - srcOffY,
-                                 border, acc);
+                const double sx0 = px + sinA * p - srcOffX;
+                const double sy0 = py + cosA * p - srcOffY;
+
+                /* AviUtl "simple correction": pre-blur along the displacement
+                   axis with the built-in direction blur's kernel, taken from
+                   AviUtl2's pixel shader: 2N-1 taps, quadratic weights
+                   w_i = 1 - (i/N)^2, half width = range, N = range in pixels. */
+                if (info->simple != 0)
+                {
+                    const double range =
+                        0.005 * info->coeff * (info->amount / (info->bump > 0.0 ? info->bump : 1.0)) *
+                        pxScale;
+                    if (range > 0.01)
+                    {
+                        const double diag = std::sqrt(static_cast<double>(W) * W + static_cast<double>(H) * H);
+                        int n = static_cast<int>(std::lround(range < diag ? range : diag));
+                        /* Capped: the original runs on the GPU and can afford
+                           thousands of taps, this kernel is per pixel. */
+                        n = ClampI(n, 5, 32);
+                        const double tStep = range / n;
+
+                        BilinearAcc<PIX>(srcBase, srcRow, W, H, sx0, sy0, border, acc);
+                        for (int i = 1; i < n; ++i)
+                        {
+                            const double t = i * tStep;
+                            const double wgt =
+                                1.0 - static_cast<double>(i) * i / (static_cast<double>(n) * n);
+                            BilinearAcc<PIX>(srcBase, srcRow, W, H, sx0 + sinA * t, sy0 + cosA * t, border,
+                                             acc, wgt);
+                            BilinearAcc<PIX>(srcBase, srcRow, W, H, sx0 - sinA * t, sy0 - cosA * t, border,
+                                             acc, wgt);
+                        }
+                    }
+                    else
+                    {
+                        BilinearAcc<PIX>(srcBase, srcRow, W, H, sx0, sy0, border, acc);
+                    }
+                }
+                else
+                {
+                    BilinearAcc<PIX>(srcBase, srcRow, W, H, sx0, sy0, border, acc);
+                }
                 break;
             }
             case HRB_E_WHIRL:

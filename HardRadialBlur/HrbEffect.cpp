@@ -183,6 +183,19 @@ static const char* kNames[3][P_COUNT] = {
     {"ブラー量", "凹凸サイズ", "角度", "幅ランダム", "丸み", "基準", "パターン"},
 };
 
+/* AviUtl's "簡易補正": a light directional blur applied before the hard blur. */
+static const char* SimpleLabel(PF_InData* in_data, PF_OutData* out_data)
+{
+    static const char* k[3] = {"Simple Correction", "简易修正", "簡易補正"};
+    return k[HrbGetUILang(in_data, out_data)];
+}
+
+static const char* CoeffLabel(PF_InData* in_data, PF_OutData* out_data)
+{
+    static const char* k[3] = {"Coefficient %", "系数 %", "係数 %"};
+    return k[HrbGetUILang(in_data, out_data)];
+}
+
 static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
 {
     PF_ParamDef def;
@@ -209,7 +222,14 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_POPUP(BorderLabel(in_data, out_data), 4, 1, kBorderChoices[HrbGetUILang(in_data, out_data)],
                  HRB_DISK_CLAMP);
 
-    out_data->num_params = P_COUNT + 3;
+    /* Appended after the shared switches so existing parameters keep their
+       indices (saved projects stay valid). */
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(SimpleLabel(in_data, out_data), FALSE, 0, HRB_DISK_SIMPLE);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(CoeffLabel(in_data, out_data), 0, 300, 0, 300, 100, 0, 0, 1, HRB_DISK_COEFF);
+
+    out_data->num_params = P_COUNT + 5;
     return PF_Err_NONE;
 }
 
@@ -534,6 +554,12 @@ static PF_Err Render(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* para
 
     /* Shared switches sit after each effect's own parameters. */
     info.border = static_cast<int>(params[P_COUNT + 2]->u.pd.value) - 1;
+
+#if HRB_EFFECT == HRB_E_DIR_HARD
+    /* AviUtl "simple correction": light pre-blur, appended after the switches. */
+    info.simple = params[P_COUNT + 3]->u.bd.value ? 1 : 0;
+    info.coeff = static_cast<double>(params[P_COUNT + 4]->u.fs_d.value);
+#endif
 
     /* The output buffer is grown by FrameSetup; map output pixels back to layer
        coordinates. */

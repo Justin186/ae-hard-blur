@@ -50,6 +50,19 @@ static const char* BorderLabel(PF_InData* in_data, PF_OutData* out_data)
     return k[HrbGetUILang(in_data, out_data)];
 }
 
+/* AviUtl's "簡易補正": a light pre-blur applied before the hard blur. */
+static const char* SimpleLabel(PF_InData* in_data, PF_OutData* out_data)
+{
+    static const char* k[3] = {"Simple Correction", "简易修正", "簡易補正"};
+    return k[HrbGetUILang(in_data, out_data)];
+}
+
+static const char* CoeffLabel(PF_InData* in_data, PF_OutData* out_data)
+{
+    static const char* k[3] = {"Coefficient %", "系数 %", "係数 %"};
+    return k[HrbGetUILang(in_data, out_data)];
+}
+
 /* ------------------------------------------------------------------ */
 /*  per effect: names, parameter list, value mapping                   */
 /* ------------------------------------------------------------------ */
@@ -97,7 +110,12 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_POPUP(BorderLabel(in_data, out_data), 4, 4, kBorderChoices[HrbGetUILang(in_data, out_data)],
                  HRB_DISK_CLAMP);
 
-    out_data->num_params = P_COUNT + 3;
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(SimpleLabel(in_data, out_data), FALSE, 0, HRB_DISK_SIMPLE);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(CoeffLabel(in_data, out_data), 0, 300, 0, 300, 100, 0, 0, 1, HRB_DISK_COEFF);
+
+    out_data->num_params = P_COUNT + 5;
     return PF_Err_NONE;
 }
 
@@ -154,7 +172,12 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_POPUP(BorderLabel(in_data, out_data), 4, 1, kBorderChoices[HrbGetUILang(in_data, out_data)],
                  HRB_DISK_CLAMP);
 
-    out_data->num_params = P_COUNT + 3;
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX(SimpleLabel(in_data, out_data), FALSE, 0, HRB_DISK_SIMPLE);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX(CoeffLabel(in_data, out_data), 0, 300, 0, 300, 100, 0, 0, 1, HRB_DISK_COEFF);
+
+    out_data->num_params = P_COUNT + 5;
     return PF_Err_NONE;
 }
 
@@ -184,19 +207,6 @@ static const char* kNames[3][P_COUNT] = {
     {"模糊量", "凹凸大小", "角度", "随机宽度", "圆度", "基准", "模式"},
     {"ブラー量", "凹凸サイズ", "角度", "幅ランダム", "丸み", "基準", "パターン"},
 };
-
-/* AviUtl's "簡易補正": a light directional blur applied before the hard blur. */
-static const char* SimpleLabel(PF_InData* in_data, PF_OutData* out_data)
-{
-    static const char* k[3] = {"Simple Correction", "简易修正", "簡易補正"};
-    return k[HrbGetUILang(in_data, out_data)];
-}
-
-static const char* CoeffLabel(PF_InData* in_data, PF_OutData* out_data)
-{
-    static const char* k[3] = {"Coefficient %", "系数 %", "係数 %"};
-    return k[HrbGetUILang(in_data, out_data)];
-}
 
 static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
 {
@@ -568,7 +578,7 @@ static PF_Err Render(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* para
     /* Shared switches sit after each effect's own parameters. */
     info.border = static_cast<int>(params[P_COUNT + 2]->u.pd.value) - 1;
 
-#if HRB_EFFECT == HRB_E_DIR_HARD
+#if HRB_EFFECT == HRB_E_DIR_HARD || HRB_EFFECT == HRB_E_ROT_HARD || HRB_EFFECT == HRB_E_RAD_HARD
     /* AviUtl "simple correction": light pre-blur, appended after the switches. */
     info.simple = params[P_COUNT + 3]->u.bd.value ? 1 : 0;
     info.coeff = static_cast<double>(params[P_COUNT + 4]->u.fs_d.value);

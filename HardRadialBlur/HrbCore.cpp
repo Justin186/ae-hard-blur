@@ -247,6 +247,30 @@ static inline void BilinearAcc(const char* srcBase, A_long srcRow, int W, int H,
               p11.blue * p11.alpha * w11;
 }
 
+/* Nearest tap with an extra weight. Used by the "simple correction" pre-blur,
+   which is a low precision pass in the original too (one fetch per tap). */
+template <typename PIX>
+static inline void NearestAcc(const char* srcBase, A_long srcRow, int W, int H, double sx, double sy,
+                              int border, double acc[4], double wmul)
+{
+    const int x = static_cast<int>(std::floor(sx));
+    const int y = static_cast<int>(std::floor(sy));
+
+    if (border == 3 && (x < 0 || x >= W || y < 0 || y >= H))
+        return;
+
+    const int nx = HrbWrap(x, W, border);
+    const int ny = HrbWrap(y, H, border);
+
+    const PIX* row = reinterpret_cast<const PIX*>(srcBase + static_cast<A_long>(ny) * srcRow);
+    const PIX& p = row[nx];
+
+    acc[0] += p.alpha * wmul;
+    acc[1] += p.red * p.alpha * wmul;
+    acc[2] += p.green * p.alpha * wmul;
+    acc[3] += p.blue * p.alpha * wmul;
+}
+
 /* ------------------------------------------------------------------ */
 /*  render kernels                                                     */
 /* ------------------------------------------------------------------ */
@@ -379,7 +403,77 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
         lutScale = lutScaleStore.data();
     }
 
-    for (int y = 0; y < outH; ++y)
+    /* "Simple correction" pre-blur taps are constant for the whole frame; build
+       them once (evaluating sin/cos per pixel made the effect several times
+       slower). The pre-blur uses nearest taps, like the original's low
+       precision workers. */
+    std::vector<float> preCos, preSin;
+    std::vector<double> preZoom;
+    std::vector<double> preOff, preWgt;
+    if (info->simple != 0)
+    {
+        const int taps = 7;
+        if (info->mode == HRB_E_ROT_HARD)
+        {
+            const double fullDiag = std::sqrt(static_cast<double>(in_data->width) * in_data->width +
+                                              static_cast<double>(in_data->height) * in_data->height);
+            const double brDeg = info->amountRad * 180.0 / kPi;
+            const double preDeg =
+                brDeg * info->bump / (fullDiag > 1.0 ? fullDiag : 1.0) * info->coeff * 0.015;
+            if (std::fabs(preDeg) > 1.0e-4)
+            {
+                const double preRad = preDeg * kPi / 180.0;
+                preCos.resize(taps);
+                preSin.resize(taps);
+                for (int j = 0; j < taps; ++j)
+                {
+                    const double phi = ((static_cast<double>(j) + 0.5) / taps - 0.5) * preRad;
+                    preCos[j] = static_cast<float>(std::cos(phi));
+                    preSin[j] = static_cast<float>(std::sin(phi));
+                }
+            }
+        }
+        else if (info->mode == HRB_E_RAD_HARD)
+        {
+            const double br01 = info->amount * 0.01;
+            const double preSpan = info->coeff * br01 * info->bump / 600.0 * 0.01;
+            if (std::fabs(preSpan) > 1.0e-6)
+            {
+                preZoom.resize(taps);
+                for (int j = 0; j < taps; ++j)
+                {
+                    const double t = ((static_cast<double>(j) + 0.5) / taps - 0.5) * preSpan;
+                    preZoom[j] = 1.0 + t;
+                }
+            }
+        }
+        else if (info->mode == HRB_E_DIR_HARD)
+        {
+            const double range =
+                0.005 * info->coeff * (info->amount / (info->bump > 0.0 ? info->bump : 1.0)) * pxScale;
+            if (range > 0.01)
+            {
+                const double diag =
+                    std::sqrt(static_cast<double>(W) * W + static_cast<double>(H) * H);
+                int n = static_cast<int>(std::lround(range < diag ? range : diag));
+                /* Capped: the original runs on the GPU and can afford thousands
+                   of taps, this kernel is per pixel. */
+                n = ClampI(n, 5, 32);
+                const double tStep = range / n;
+                preOff.resize(static_cast<size_t>(n - 1));
+                preWgt.resize(static_cast<size_t>(n - 1));
+                for (int i = 1; i < n; ++i)
+                {
+                    preOff[static_cast<size_t>(i - 1)] = i * tStep;
+                    preWgt[static_cast<size_t>(i - 1)] =
+                        1.0 - static_cast<double>(i) * i / (static_cast<double>(n) * n);
+                }
+            }
+        }
+    }
+
+    auto band = [&](int yBegin, int yEnd) {
+    for (int y = yBegin; y < yEnd; ++y)
     {
         PIX* dRow = reinterpret_cast<PIX*>(dstBase + static_cast<A_long>(y) * dstRow);
         const double py = static_cast<double>(y) + dyOff + 0.5;
@@ -403,10 +497,29 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                 const double ca = lutCos[li];
                 const double sa = lutSin[li];
 
-                /* Layer space -> input world space; samples clamp to the frame
-                   edge, exactly like the original module's workers. */
-                BilinearAcc<PIX>(srcBase, srcRow, W, H, ca * dx + sa * dy + cx - srcOffX,
-                                 -sa * dx + ca * dy + cy - srcOffY, border, acc);
+                /* Hard sample offset from the center. */
+                const double u = ca * dx + sa * dy;
+                const double v = -sa * dx + ca * dy;
+
+                /* AviUtl "simple correction": a light rotation blur applied
+                   before the hard pass, using the per-frame tap table above. */
+                if (!preCos.empty())
+                {
+                    const double wgt = 1.0 / static_cast<double>(preCos.size());
+                    for (size_t j = 0; j < preCos.size(); ++j)
+                    {
+                        const double cp = preCos[j];
+                        const double sp = preSin[j];
+                        NearestAcc<PIX>(srcBase, srcRow, W, H, cx + cp * u - sp * v - srcOffX,
+                                        cy + sp * u + cp * v - srcOffY, border, acc, wgt);
+                    }
+                }
+                else
+                {
+                    /* Layer space -> input world space; samples clamp to the
+                       frame edge, exactly like the original module's workers. */
+                    BilinearAcc<PIX>(srcBase, srcRow, W, H, cx + u - srcOffX, cy + v - srcOffY, border, acc);
+                }
                 break;
             }
             case HRB_E_RAD_HARD:
@@ -422,7 +535,23 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                 li = ClampI(li, 0, kRadLutN - 1);
                 const double s = lutScale[li];
 
-                BilinearAcc<PIX>(srcBase, srcRow, W, H, cx + dx * s - srcOffX, cy + dy * s - srcOffY, border, acc);
+                /* AviUtl "simple correction": a light zoom blur before the hard
+                   pass, using the per-frame tap table above. */
+                if (!preZoom.empty())
+                {
+                    const double wgt = 1.0 / static_cast<double>(preZoom.size());
+                    for (size_t j = 0; j < preZoom.size(); ++j)
+                    {
+                        const double scale = s * preZoom[j];
+                        NearestAcc<PIX>(srcBase, srcRow, W, H, cx + dx * scale - srcOffX,
+                                        cy + dy * scale - srcOffY, border, acc, wgt);
+                    }
+                }
+                else
+                {
+                    BilinearAcc<PIX>(srcBase, srcRow, W, H, cx + dx * s - srcOffX, cy + dy * s - srcOffY, border,
+                                     acc);
+                }
                 break;
             }
             case HRB_E_DIR_HARD:
@@ -445,38 +574,17 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
                 const double sy0 = py - cosA * p - srcOffY;
 
                 /* AviUtl "simple correction": pre-blur along the displacement
-                   axis with the built-in direction blur's kernel, taken from
-                   AviUtl2's pixel shader: 2N-1 taps, quadratic weights
-                   w_i = 1 - (i/N)^2, half width = range, N = range in pixels. */
-                if (info->simple != 0)
+                   axis with AviUtl2's direction blur kernel (2N-1 nearest taps,
+                   quadratic weights), using the per-frame table above. */
+                if (!preOff.empty())
                 {
-                    const double range =
-                        0.005 * info->coeff * (info->amount / (info->bump > 0.0 ? info->bump : 1.0)) *
-                        pxScale;
-                    if (range > 0.01)
+                    NearestAcc<PIX>(srcBase, srcRow, W, H, sx0, sy0, border, acc, 1.0);
+                    for (size_t j = 0; j < preOff.size(); ++j)
                     {
-                        const double diag = std::sqrt(static_cast<double>(W) * W + static_cast<double>(H) * H);
-                        int n = static_cast<int>(std::lround(range < diag ? range : diag));
-                        /* Capped: the original runs on the GPU and can afford
-                           thousands of taps, this kernel is per pixel. */
-                        n = ClampI(n, 5, 32);
-                        const double tStep = range / n;
-
-                        BilinearAcc<PIX>(srcBase, srcRow, W, H, sx0, sy0, border, acc);
-                        for (int i = 1; i < n; ++i)
-                        {
-                            const double t = i * tStep;
-                            const double wgt =
-                                1.0 - static_cast<double>(i) * i / (static_cast<double>(n) * n);
-                            BilinearAcc<PIX>(srcBase, srcRow, W, H, sx0 + sinA * t, sy0 - cosA * t, border,
-                                             acc, wgt);
-                            BilinearAcc<PIX>(srcBase, srcRow, W, H, sx0 - sinA * t, sy0 + cosA * t, border,
-                                             acc, wgt);
-                        }
-                    }
-                    else
-                    {
-                        BilinearAcc<PIX>(srcBase, srcRow, W, H, sx0, sy0, border, acc);
+                        const double t = preOff[j];
+                        const double wgt = preWgt[j];
+                        NearestAcc<PIX>(srcBase, srcRow, W, H, sx0 + sinA * t, sy0 - cosA * t, border, acc, wgt);
+                        NearestAcc<PIX>(srcBase, srcRow, W, H, sx0 - sinA * t, sy0 + cosA * t, border, acc, wgt);
                     }
                 }
                 else
@@ -530,6 +638,34 @@ static PF_Err RenderPix(PF_InData* in_data, PF_EffectWorld* srcW, PF_EffectWorld
             }
             d->alpha = StoreChan<CH>(a);
         }
+    }
+    };
+
+    /* Per-pixel kernels used to run single threaded; split the rows so the
+       "simple correction" taps stay affordable on large frames. */
+    int threads = static_cast<int>(std::thread::hardware_concurrency());
+    if (threads < 1)
+        threads = 1;
+    if (threads > 8)
+        threads = 8;
+
+    if (threads == 1 || outH < 64)
+    {
+        band(0, outH);
+    }
+    else
+    {
+        std::vector<std::thread> pool;
+        const int chunk = (outH + threads - 1) / threads;
+        for (int t = 0; t < threads; ++t)
+        {
+            const int yb = t * chunk;
+            const int ye = (yb + chunk < outH) ? yb + chunk : outH;
+            if (yb < ye)
+                pool.emplace_back(band, yb, ye);
+        }
+        for (size_t t = 0; t < pool.size(); ++t)
+            pool[t].join();
     }
 
     return PF_Err_NONE;
